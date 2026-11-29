@@ -70,6 +70,7 @@ export interface PlayerState {
     holeCards: (CardView | null)[];
     specialCards: (CardView | null)[];
     specialCardLimit?: number;
+    saplingPayouts?: number[];
     handType: string;
 }
 
@@ -125,12 +126,16 @@ export interface ChipImageInfo {
     size: number;
 }
 
+export type SpecialCardRarity = "common" | "uncommon" | "rare" | "legendary";
+
 export interface SpecialCardInfo {
     label: string;
     description: string;
     target: "none" | "selfCard" | "selfOrCommunityCard" | "other" | "otherCard" | "communityCard";
+    rarity: SpecialCardRarity;
     imgSrc?: string;
     requiresTargetIndex?: boolean;
+    isHeld?: boolean;
 }
 
 export interface ActiveModifierInfo {
@@ -139,4 +144,5 @@ export interface ActiveModifierInfo {
     description: string;
     duration: string;
     imgSrc: string;
+    isHeld?: boolean;
 }

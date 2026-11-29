@@ -48,6 +48,7 @@ pub(crate) struct PlayerState {
     pub hole_cards: Vec<CardView>,
     pub special_cards: Vec<CardView>,
     pub special_card_limit: usize,
+    pub sapling_payouts: Vec<i32>,
     pub hand_type: String,
 }
 
@@ -631,6 +632,12 @@ pub(crate) fn view_game_state(game: &Game, viewer_id: usize) -> GameState {
             String::new()
         };
 
+        let sapling_payouts = if p.id == viewer_id {
+            game.player_sapling_payouts(i)
+        } else {
+            Vec::new()
+        };
+
         PlayerState {
             id: p.id,
             chips: p.chips,
@@ -643,13 +650,14 @@ pub(crate) fn view_game_state(game: &Game, viewer_id: usize) -> GameState {
             hole_cards,
             special_cards,
             special_card_limit: game.player_special_card_limit(i),
+            sapling_payouts,
             hand_type: hand_type_str,
         }
     }).collect();
 
     let pots: Vec<i32> = game.pots.iter().map(|p| p.amount).collect();
     let total_pot: i32 = pots.iter().sum::<i32>() + game.round_pool;
-    let visible_modifiers = game.special.active_modifiers()
+    let mut visible_modifiers: Vec<Modifier> = game.special.active_modifiers()
         .iter()
         .filter_map(|m| {
             if m.effect.is_visible(viewer_id) {
@@ -658,6 +666,7 @@ pub(crate) fn view_game_state(game: &Game, viewer_id: usize) -> GameState {
                 None
             }
         }).collect();
+    visible_modifiers.extend(special::held_card_modifiers(game, viewer_id));
 
     GameState {
         round_name: game.round.to_string(),

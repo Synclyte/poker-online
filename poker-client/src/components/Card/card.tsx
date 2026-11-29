@@ -1,6 +1,6 @@
 import React from 'react';
 import styles from '../../pages/Game/game.module.css';
-import { CardView, SpecialCardInfo, ActiveModifierInfo, PlayerState, PlayerLobbyInfo } from '../../pages/Game/game.types';
+import { CardView, SpecialCardInfo, SpecialCardRarity, ActiveModifierInfo, PlayerState, PlayerLobbyInfo } from '../../pages/Game/game.types';
 import { getAssetUrl } from '../../utils/assets';
 
 export function parseCardString(cardStr: string) {
@@ -78,6 +78,7 @@ export const specialCardInfo: Record<string, SpecialCardInfo> = {
         label: "Replace Hole Card",
         description: "Replaces a selected hole card with a random new card, drawn from the deck",
         target: "selfCard",
+        rarity: "uncommon",
         requiresTargetIndex: true,
         imgSrc: "/src/assets/special/special_replace_card_self.png",
     },
@@ -85,18 +86,21 @@ export const specialCardInfo: Record<string, SpecialCardInfo> = {
         label: "Draw Hole Card",
         description: "Draws an additional hole card from the deck. This card is visible to opponents",
         target: "none",
+        rarity: "uncommon",
         imgSrc: "/src/assets/special/special_draw_card_self.png",
     },
     draw_card_community: {
         label: "Draw Community Card",
         description: "Draws an additional card from the deck, adding it to community cards",
         target: "none",
+        rarity: "uncommon",
         imgSrc: "/src/assets/special/special_draw_card_community.png",
     },
     replace_card_community: {
         label: "Replace Community",
         description: "Replace a selected community card with a new card from the deck",
         target: "communityCard",
+        rarity: "common",
         requiresTargetIndex: true,
         imgSrc: "/src/assets/special/special_replace_card_community.png",
     },
@@ -104,6 +108,7 @@ export const specialCardInfo: Record<string, SpecialCardInfo> = {
         label: "Remove Community",
         description: "Removes a selected community card",
         target: "communityCard",
+        rarity: "uncommon",
         requiresTargetIndex: true,
         imgSrc: "/src/assets/special/special_remove_card_community.png",
     },
@@ -111,6 +116,7 @@ export const specialCardInfo: Record<string, SpecialCardInfo> = {
         label: "Reveal Card",
         description: "Reveals a chosen hole card of a selected opponent to you until the end of the current hand",
         target: "otherCard",
+        rarity: "uncommon",
         requiresTargetIndex: true,
         imgSrc: "/src/assets/special/special_reveal_opponent_card.png",
     },
@@ -118,175 +124,204 @@ export const specialCardInfo: Record<string, SpecialCardInfo> = {
         label: "Withdraw Bet",
         description: "Fold recovering your bet from the pot",
         target: "none",
+        rarity: "rare",
         imgSrc: "/src/assets/special/special_withdraw_bet.png",
     },
     ante_up: {
         label: "Ante Up",
         description: "Doubles the blind and minimum raise costs permanently. Grants a Chip Boost special card on use",
         target: "none",
+        rarity: "rare",
         imgSrc: "/src/assets/special/special_ante_up.png",
     },
     pot_mult: {
         label: "Pot Multiplier",
         description: "Multiplies player winnings from the pot this hand by 1.5x",
         target: "none",
+        rarity: "rare",
         imgSrc: "/src/assets/special/special_pot_mult.png",
     },
     raise_block: {
         label: "Raise Block",
         description: "Prevents raises by all players until your next turn",
         target: "none",
+        rarity: "common",
         imgSrc: "/src/assets/special/special_raise_block.png",
     },
     special_block: {
         label: "Special Block",
         description: "Prevent all special cards from being played until your next turn",
         target: "none",
+        rarity: "common",
         imgSrc: "/src/assets/special/special_special_block.png",
     },
     chip_boost: {
         label: "Chip Boost",
         description: "Gain chips proportional to the blind cost",
         target: "none",
+        rarity: "uncommon",
         imgSrc: "/src/assets/special/special_chip_boost.png",
     },
     chip_gamble: {
         label: "Chip Gamble",
         description: "When used, has a chance to give a significant number of chips. If it fails, lose half of your chips and fold",
         target: "none",
+        rarity: "uncommon",
         imgSrc: "/src/assets/special/special_chip_gamble.png",
     },
     blackjack: {
         label: "Blackjack",
         description: "Changes scoring system to Blackjack for the current hand. Provides a Draw Hole Card special card to all players on use",
         target: "none",
+        rarity: "rare",
         imgSrc: "/src/assets/special/special_blackjack.png",
     },
     draw_heart: {
         label: "Draw Heart",
         description: "Forces the next drawn card to have the Heart suit",
         target: "none",
+        rarity: "common",
         imgSrc: "/src/assets/special/special_draw_heart.png",
     },
     draw_spade: {
         label: "Draw Spade",
         description: "Forces the next drawn card to have the Spade suit",
         target: "none",
+        rarity: "common",
         imgSrc: "/src/assets/special/special_draw_spade.png",
     },
     draw_diamond: {
         label: "Draw Diamond",
         description: "Forces the next drawn card to have the Diamond suit",
         target: "none",
+        rarity: "common",
         imgSrc: "/src/assets/special/special_draw_diamond.png",
     },
     draw_club: {
         label: "Draw Club",
         description: "Forces the next drawn card to have the Club suit",
         target: "none",
+        rarity: "common",
         imgSrc: "/src/assets/special/special_draw_club.png",
     },
     draw_face: {
         label: "Draw Face",
         description: "Forces the next drawn card to be a face card",
         target: "none",
+        rarity: "common",
         imgSrc: "/src/assets/special/special_draw_face.png",
     },
     draw_high: {
         label: "Draw High",
         description: "Forces the next drawn card to be a 10 or above",
         target: "none",
+        rarity: "common",
         imgSrc: "/src/assets/special/special_draw_high.png",
     },
     draw_low: {
         label: "Draw Low",
         description: "Forces the next drawn card to be a 5 or below",
         target: "none",
+        rarity: "common",
         imgSrc: "/src/assets/special/special_draw_low.png",
     },
     invalidate_flush: {
         label: "No Flushes",
         description: "Invalidates Flushes for this hand",
         target: "none",
+        rarity: "common",
         imgSrc: "/src/assets/special/special_invalidate_flush.png",
     },
     invalidate_straight: {
         label: "No Straights",
         description: "Invalidates Straights for this hand",
         target: "none",
+        rarity: "common",
         imgSrc: "/src/assets/special/special_invalidate_straight.png",
     },
     invalidate_three_of_a_kind: {
         label: "No Three of a Kind",
         description: "Invalidates Three of a Kinds for this hand",
         target: "none",
+        rarity: "common",
         imgSrc: "/src/assets/special/special_invalidate_three_of_a_kind.png",
     },
     invalidate_two_pair: {
         label: "No Two Pair",
         description: "Invalidates Two Pairs for this hand",
         target: "none",
+        rarity: "common",
         imgSrc: "/src/assets/special/special_invalidate_two_pair.png",
     },
     invalidate_full_house: {
         label: "No Full House",
         description: "Invalidates Full Houses for this hand",
         target: "none",
+        rarity: "common",
         imgSrc: "/src/assets/special/special_invalidate_full_house.png",
     },
     special: {
         label: "Special",
         description: "Small chance to obtain when using a special card. Gives multiple special cards on use, exceeding the typical special card limit",
         target: "none",
+        rarity: "legendary",
         imgSrc: "/src/assets/special/special_special.png",
     },
     draw_higher_than_last: {
         label: "Draw Higher",
         description: "Forces the next drawn card to have a rank equal to or higher than the previous draw",
         target: "none",
+        rarity: "uncommon",
         imgSrc: "/src/assets/special/special_draw_higher_than_last.png",
     },
     draw_lower_than_last: {
         label: "Draw Lower",
         description: "Forces the next drawn card to have a rank equal to or lower than the previous draw",
         target: "none",
+        rarity: "uncommon",
         imgSrc: "/src/assets/special/special_draw_lower_than_last.png",
     },
     draw_same_suit_as_last: {
         label: "Draw Same Suit",
         description: "Forces the next drawn card to be the same suit as the previous draw",
         target: "none",
+        rarity: "uncommon",
         imgSrc: "/src/assets/special/special_draw_same_suit_as_last.png",
     },
     discard: {
         label: "Discard",
         description: "Small chance to obtain when discarding a special card. Prevents any more community cards from being drawn this hand",
         target: "none",
+        rarity: "legendary",
         imgSrc: "/src/assets/special/special_discard.png",
     },
     hand_swap: {
         label: "Hand Swap",
         description: "Swaps your hand with that of a chosen opponent. Fails if their hand is currently better than yours",
         target: "other",
+        rarity: "uncommon",
         imgSrc: "/src/assets/special/special_hand_swap.png",
     },
     joker: {
         label: "Joker",
         description: "Converts a selected community card into a Joker",
         target: "communityCard",
+        rarity: "rare",
         requiresTargetIndex: true,
         imgSrc: "/src/assets/special/special_joker.png",
     },
     special_spread: {
         label: "Special Spread",
-        description: "Deals 1 special card to all players",
+        description: "Deals 3 special cards to you and 1 to all other players, bypassing the special card limit",
         target: "none",
+        rarity: "rare",
         imgSrc: "/src/assets/special/special_special_spread.png",
     },
     rank_boost: {
         label: "Rank Boost",
         description: "Increases the rank of a selected hole or community card by 1",
         target: "selfOrCommunityCard",
+        rarity: "uncommon",
         requiresTargetIndex: true,
         imgSrc: "/src/assets/special/special_rank_boost.png",
     },
@@ -294,6 +329,7 @@ export const specialCardInfo: Record<string, SpecialCardInfo> = {
         label: "Suit Match",
         description: "Changes a selected hole card's suit to match a random other card in your hand",
         target: "selfCard",
+        rarity: "uncommon",
         requiresTargetIndex: true,
         imgSrc: "/src/assets/special/special_suit_match.png",
     },
@@ -301,54 +337,165 @@ export const specialCardInfo: Record<string, SpecialCardInfo> = {
         label: "Redraw Hand",
         description: "Redraws all of the cards in your hand",
         target: "none",
+        rarity: "uncommon",
         imgSrc: "/src/assets/special/special_redraw_hand.png",
     },
     loss_insurance: {
         label: "Loss Insurance",
         description: "Refunds 40% of chips spent by you this hand on round loss",
         target: "none",
+        rarity: "uncommon",
         imgSrc: "/src/assets/special/special_loss_insurance.png",
     },
     bet_rebate: {
         label: "Bet Rebate",
-        description: "After 3 hands, refunds 20% of all chips you have spent after use of this card",
+        description: "After 3 hands, refunds 20% of all called chips you bet while active",
         target: "none",
+        rarity: "uncommon",
         imgSrc: "/src/assets/special/special_bet_rebate.png",
     },
     chip_stipend: {
         label: "Chip Stipend",
         description: "Gain 1x blind size at the end of each hand for 4 hands, scaling with ante",
         target: "none",
+        rarity: "uncommon",
         imgSrc: "/src/assets/special/special_chip_stipend.png",
     },
     draw: {
         label: "Draw",
         description: "Small chance to obtain when drawing a hole card. Provides a revealed card to all players and the board, and 3 to you",
         target: "none",
+        rarity: "legendary",
         imgSrc: "/src/assets/special/special_draw.png",
     },
     extra_slot: {
         label: "Extra Slot",
         description: "Permanently increases your special card capacity by 1",
         target: "none",
+        rarity: "legendary",
         imgSrc: "/src/assets/special/special_extra_slot.png",
     },
+    chip_sapling: {
+        label: "Chip Sapling",
+        description: "Grants chips at the end of each hand. Decreases every hand down to a minimum",
+        target: "none",
+        rarity: "uncommon",
+        imgSrc: "/src/assets/special/special_chip_sapling.png",
+        isHeld: true,
+    },
+    income_boost: {
+        label: "Income Boost",
+        description: "Increases all chip gain",
+        target: "none",
+        rarity: "uncommon",
+        imgSrc: "/src/assets/special/special_income_boost.png",
+        isHeld: true,
+    },
+    cowboy_hat: {
+        label: "Cowboy Hat",
+        description: "Grants chips when you reach showdown",
+        target: "none",
+        rarity: "rare",
+        imgSrc: "/src/assets/special/special_cowboy_hat.png",
+        isHeld: true,
+    },
+    photocopier: {
+        label: "Photocopier",
+        description: "At the start of each hand, picks a random consumable special card you hold to copy. Success chance depends on rarity",
+        target: "none",
+        rarity: "legendary",
+        imgSrc: "/src/assets/special/special_photocopier.png",
+        isHeld: true,
+    },
+    five_leaf_clover: {
+        label: "5 Leaf Clover",
+        description: "Lucky",
+        target: "none",
+        rarity: "uncommon",
+        imgSrc: "/src/assets/special/special_five_leaf_clover.png",
+        isHeld: true,
+    },
+    overdrafter: {
+        label: "Overdrafter",
+        description: "Increases your draft size by 2 cards",
+        target: "none",
+        rarity: "rare",
+        imgSrc: "/src/assets/special/special_overdrafter.png",
+        isHeld: true,
+    },
+    permanent_magnet: {
+        label: "Permanent Magnet",
+        description: "Greatly increases your chance to find held special cards",
+        target: "none",
+        rarity: "rare",
+        imgSrc: "/src/assets/special/special_permanent_magnet.png",
+        isHeld: true,
+    },
+    special_refunder: {
+        label: "Special Refunder",
+        description: "15% chance to return a used special card",
+        target: "none",
+        rarity: "uncommon",
+        imgSrc: "/src/assets/special/special_special_refunder.png",
+        isHeld: true,
+    },
+    electromagnet: {
+        label: "Electromagnet",
+        description: "+10% luck. Discarding a special card grants +30% luck until the end of the next round",
+        target: "none",
+        rarity: "rare",
+        imgSrc: "/src/assets/special/special_electromagnet.png",
+        isHeld: true,
+    },
+    recycler: {
+        label: "Recycler",
+        description: "Once per round, discarding a consumable special card grants a new random consumable of the same rarity",
+        target: "none",
+        rarity: "legendary",
+        imgSrc: "/src/assets/special/special_recycler.png",
+        isHeld: true,
+    },
+    scavenger_arm: {
+        label: "Scavenger Arm",
+        description: "Grants access to a lesser special card draft when losing a showdown. Additional copies improve the draft",
+        target: "none",
+        rarity: "rare",
+        isHeld: true,
+    },
+};
+
+const rarityDisplay: Record<SpecialCardRarity, { label: string; className: string }> = {
+    common: { label: "Common", className: styles.rarityCommon },
+    uncommon: { label: "Uncommon", className: styles.rarityUncommon },
+    rare: { label: "Rare", className: styles.rarityRare },
+    legendary: { label: "Legendary", className: styles.rarityLegendary },
+};
+
+export const SpecialCardMeta: React.FC<{ info: SpecialCardInfo }> = ({ info }) => {
+    const rarity = rarityDisplay[info.rarity] ?? rarityDisplay.common;
+    return (
+        <span className={`${styles.specialCardMeta} ${rarity.className}`}>
+            {rarity.label}
+        </span>
+    );
 };
 
 export function getSpecialCardInfo(
     cardStr: string,
     blindSize?: number,
     anteMult?: number,
-    gambleSuccessChance?: number
+    gambleSuccessChance?: number,
+    saplingPayout?: number
 ): SpecialCardInfo {
     if (!cardStr) {
-        return { label: "Special", description: "No description", target: "none" };
+        return { label: "Special", description: "No description", target: "none", rarity: "common" };
     }
 
     const baseInfo = specialCardInfo[cardStr] ?? {
         label: cardStr,
         description: "No description",
         target: "none",
+        rarity: "common",
     };
 
     const bSize = blindSize ?? 20;
@@ -379,6 +526,23 @@ export function getSpecialCardInfo(
             ...finalInfo,
             description: `Gain +${stipendChips} chips at the end of each hand for 4 hands, scaling with blind cost`,
         };
+    } else if (cardStr === "chip_sapling") {
+        const chips = saplingPayout ?? Math.round(bSize * aMult * 1.6);
+        const decrease = Math.round(bSize * aMult * 0.2);
+        const minChips = Math.round(bSize * aMult * 0.2);
+        finalInfo = {
+            ...finalInfo,
+            description:
+                chips <= minChips
+                    ? `Grants +${chips} chips at the end of each hand`
+                    : `Grants +${chips} chips at the end of each hand. Decreases by ${decrease} every hand down to +${minChips}`,
+        };
+    } else if (cardStr === "cowboy_hat") {
+        const cowboyChips = Math.round(bSize * aMult * 1.5);
+        finalInfo = {
+            ...finalInfo,
+            description: `Grants +${cowboyChips} chips when you reach showdown, scaling with blind cost`,
+        };
     }
 
     return finalInfo;
@@ -389,7 +553,7 @@ export function buildSpecialCardFrontHTML(cardValue?: string | null): string {
     const imgSrc = info?.imgSrc ?? "";
     const imgHtml = imgSrc
         ? `<img src="${imgSrc}" alt="${info?.label ?? ''}" class="${styles.specialImage}" draggable="false" />`
-        : `<span>${info?.label ?? "Special"}</span>`;
+        : `<span class="${styles.specialFallbackLabel}">${info?.label ?? "Special"}</span>`;
 
     const smallMark = getAssetUrl("/src/assets/special/specialsmall.png");
     return `
@@ -403,12 +567,13 @@ export function buildSpecialCardFrontHTML(cardValue?: string | null): string {
 
 export function buildSpecialCardInnerHTML(cardValue: string, isSelf: boolean): string {
     const specialImg = getAssetUrl("/src/assets/special/special.png");
+    const info = getSpecialCardInfo(cardValue);
     return `
         <div class="${styles.cardInner} ${isSelf ? styles.cardFlipped : ""}">
             <div class="${styles.cardBackFace} ${styles.specialBackFace}">
                 <img src="${specialImg}" alt="" draggable="false" />
             </div>
-            <div class="${styles.cardFront}">
+            <div class="${styles.cardFront} ${info.isHeld ? styles.heldCardFront : ""}">
                 ${buildSpecialCardFrontHTML(cardValue)}
             </div>
         </div>
@@ -437,6 +602,8 @@ export interface ModifierParseContext {
     myId?: number | null;
     players?: PlayerState[];
     lobbyPlayers?: PlayerLobbyInfo[];
+    totalPot?: number;
+    typeCounts?: Map<string, number>;
 }
 
 export function parseModifier(
@@ -451,6 +618,7 @@ export function parseModifier(
     let description = "An active game modifier.";
     let duration = "Active";
     let typeKey = "unknown";
+    let isHeld = false;
 
     let imgSrc = getAssetUrl("/src/assets/special/special.png");
 
@@ -479,8 +647,9 @@ export function parseModifier(
         if ("pot_multiplier" in mod.effect) {
             const rawVal = mod.effect.pot_multiplier?.multiplier ?? potMult ?? 1.5;
             const val = Math.round(rawVal * 100) / 100;
+            const multipliedPot = Math.round((context?.totalPot ?? 0) * rawVal);
             name = `Pot Multiplier (${val}x)`;
-            description = `Multiplies all pot gains by ${val}x.`;
+            description = `Multiplies all pot gains by ${val}x, making the pot contain ${multipliedPot} effective chips`;
             typeKey = "pot_multiplier";
             imgSrc = getSpecialCardInfo("pot_mult").imgSrc ?? imgSrc;
         } else if ("ante_multiplier" in mod.effect) {
@@ -530,7 +699,7 @@ export function parseModifier(
             const accumulated = data?.accumulated_bet ?? 0;
             const pct = Math.round(rate * 100);
             name = `Bet Rebate (${pct}%)`;
-            description = `Refunds ${pct}% of chips spent while this modifier is active on expiry (${accumulated} chips total)`;
+            description = `Refunds ${pct}% of called chips bet while active on expiry (${accumulated} chips total)`;
             typeKey = "bet_rebate";
             imgSrc = getSpecialCardInfo("bet_rebate").imgSrc ?? imgSrc;
         } else if ("chip_stipend" in mod.effect) {
@@ -545,6 +714,104 @@ export function parseModifier(
             description = `Increases your special card capacity by ${extraSlots}`;
             typeKey = "extra_slot";
             imgSrc = getSpecialCardInfo("extra_slot").imgSrc ?? imgSrc;
+        } else if ("held_chip_sapling" in mod.effect) {
+            const data = mod.effect.held_chip_sapling;
+            const chips = data?.chips ?? Math.round((blindSize ?? 20) * (anteMult ?? 1) * 1.6);
+            const decrease = data?.decrease_per_hand ?? Math.round((blindSize ?? 20) * (anteMult ?? 1) * 0.2);
+            const minChips = data?.min_chips ?? Math.round((blindSize ?? 20) * (anteMult ?? 1) * 0.2);
+            name = `Chip Sapling (+${chips} chips)`;
+            description =
+                decrease <= 0 || chips <= minChips
+                    ? `Grants +${chips} chips at the end of each hand (minimum)`
+                    : `Grants +${chips} chips at the end of each hand. Decreases by ${decrease} every hand down to +${minChips}`;
+            typeKey = "held_chip_sapling";
+            imgSrc = getSpecialCardInfo("chip_sapling").imgSrc ?? imgSrc;
+            isHeld = true;
+        } else if ("held_income_boost" in mod.effect) {
+            const pct = mod.effect.held_income_boost?.bonus_percent ?? 5;
+            name = `Income Boost (+${pct}%)`;
+            description = `Increases all chip gains by ${pct}%`;
+            typeKey = "held_income_boost";
+            imgSrc = getSpecialCardInfo("income_boost").imgSrc ?? imgSrc;
+            isHeld = true;
+        } else if ("held_cowboy_hat" in mod.effect) {
+            const chips = mod.effect.held_cowboy_hat?.chips ?? Math.round((blindSize ?? 20) * (anteMult ?? 1) * 1.5);
+            name = `Cowboy Hat (+${chips} chips)`;
+            description = `Grants +${chips} chips when you reach showdown`;
+            typeKey = "held_cowboy_hat";
+            imgSrc = getSpecialCardInfo("cowboy_hat").imgSrc ?? imgSrc;
+            isHeld = true;
+        } else if ("held_photocopier" in mod.effect) {
+            const count = mod.effect.held_photocopier?.count ?? 1;
+            name = count > 1 ? `Photocopier (x${count})` : "Photocopier";
+            description = `Attempts to copy ${count} random consumable special card${count != 1 ? "s" : ""} at the start of each hand. Success rate decreases the rarer the target card`
+            typeKey = "held_photocopier";
+            imgSrc = getSpecialCardInfo("photocopier").imgSrc ?? imgSrc;
+            isHeld = true;
+        } else if ("held_five_leaf_clover" in mod.effect) {
+            const pct = mod.effect.held_five_leaf_clover?.bonus_percent ?? 25;
+            name = `5 Leaf Clover (+${pct}%)`;
+            description = `Increases your special card luck by ${pct}%`;
+            typeKey = "held_five_leaf_clover";
+            imgSrc = getSpecialCardInfo("five_leaf_clover").imgSrc ?? imgSrc;
+            isHeld = true;
+        } else if ("held_overdrafter" in mod.effect) {
+            const extraOptions = mod.effect.held_overdrafter?.extra_options ?? 2;
+            name = `Overdrafter (+${extraOptions})`;
+            description = `Increases your draft size by ${extraOptions} cards`;
+            typeKey = "held_overdrafter";
+            imgSrc = getSpecialCardInfo("overdrafter").imgSrc ?? imgSrc;
+            isHeld = true;
+        } else if ("held_scavenger_arm" in mod.effect) {
+            const data = mod.effect.held_scavenger_arm;
+            const options = data?.options ?? 2;
+            const luckPct = data?.luck_percent ?? 50;
+            name = `Scavenger Arm (${options} cards, ${luckPct}% luck)`;
+            description = `When you lose a contested showdown, draft from ${options} special cards at ${luckPct}% luck`;
+            typeKey = "held_scavenger_arm";
+            isHeld = true;
+        } else if ("held_permanent_magnet" in mod.effect) {
+            const pct = mod.effect.held_permanent_magnet?.bonus_percent ?? 75;
+            name = `Permanent Magnet (+${pct}%)`;
+            description = `Increases your chance to find held special cards by ${pct}%`;
+            typeKey = "held_permanent_magnet";
+            imgSrc = getSpecialCardInfo("permanent_magnet").imgSrc ?? imgSrc;
+            isHeld = true;
+        } else if ("held_special_refunder" in mod.effect) {
+            const pct = Math.round((mod.effect.held_special_refunder?.chance ?? 0.15) * 100);
+            name = `Special Refunder (${pct}%)`;
+            description = `${pct}% chance to return a used special card`;
+            typeKey = "held_special_refunder";
+            imgSrc = getSpecialCardInfo("special_refunder").imgSrc ?? imgSrc;
+            isHeld = true;
+        } else if ("held_electromagnet" in mod.effect) {
+            const data = mod.effect.held_electromagnet;
+            const totalPct = data?.bonus_percent ?? 10;
+            const discardPct = data?.discard_bonus_percent ?? 30;
+            const isActive = Boolean(data?.is_active);
+            name = `Electromagnet (+${totalPct}%)`;
+            description = `Increases your luck by ${totalPct}%. Discarding grants +${discardPct}% luck until the end of the next round`;
+            typeKey = "held_electromagnet";
+            imgSrc = isActive
+                ? getAssetUrl("/src/assets/special/special_electromagnet_active.png")
+                : (getSpecialCardInfo("electromagnet").imgSrc ?? imgSrc);
+            isHeld = true;
+        } else if ("electromagnet_boost" in mod.effect) {
+            const pct = mod.effect.electromagnet_boost?.bonus_percent ?? 30;
+            name = `Electromagnet (+${pct}%)`;
+            description = `Increases your luck by ${pct}%`;
+            typeKey = "electromagnet_boost";
+            imgSrc = getAssetUrl("/src/assets/special/special_electromagnet_active.png");
+            isHeld = true;
+        } else if ("held_recycler" in mod.effect) {
+            const data = mod.effect.held_recycler;
+            const count = data?.cards_per_discard ?? 1;
+            const used = Boolean(data?.used_this_hand);
+            name = used ? "Recycler (Used)" : "Recycler";
+            description = `Once per round, allows you to discard a consumable special card to be given ${count} new random consumable${count === 1 ? "" : "s"} of the same rarity${used ? " (Inactive)" : ""}`;
+            typeKey = "held_recycler";
+            imgSrc = getSpecialCardInfo("recycler").imgSrc ?? imgSrc;
+            isHeld = true;
         } else if ("invalidate_hand" in mod.effect) {
             const rawHand = mod.effect.invalidate_hand ?? "none";
             const rawHandStr = typeof rawHand === "string" ? rawHand : String(rawHand ?? "none");
@@ -552,7 +819,7 @@ export function parseModifier(
             const pluralHandName = `${handName}${handName === "Flush" ? "es" : "s"}`;
             name = `${pluralHandName} Disabled`;
             description = `${pluralHandName} are disabled and cannot score`;
-            typeKey = "invalidate_hand";
+            typeKey = `invalidate_hand-${rawHandStr}`;
             imgSrc = getSpecialCardInfo(`invalidate_${rawHandStr}`).imgSrc ?? imgSrc;
         } else if ("force_draw" in mod.effect) {
             const rule = mod.effect.force_draw?.rule;
@@ -628,6 +895,9 @@ export function parseModifier(
 
     if (mod.expiry === "on_game_end") {
         duration = "Duration: Game";
+    } else if (mod.expiry === "while_held") {
+        duration = "Duration: While Held";
+        isHeld = true;
     } else if (mod.expiry && typeof mod.expiry === "object") {
         if ("on_card_draw" in mod.expiry) {
             const count = mod.expiry.on_card_draw?.count ?? 1;
@@ -644,12 +914,19 @@ export function parseModifier(
         }
     }
 
+    let instanceIndex = index;
+    if (context?.typeCounts) {
+        instanceIndex = context.typeCounts.get(typeKey) ?? 0;
+        context.typeCounts.set(typeKey, instanceIndex + 1);
+    }
+
     return {
-        id: `modifier-${typeKey}-${index}`,
+        id: `modifier-${typeKey}-${instanceIndex}`,
         name,
         description,
         duration,
         imgSrc,
+        isHeld,
     };
 }
 
@@ -657,6 +934,7 @@ export interface CardProps {
     card: CardView | null;
     cardType: "playing" | "special";
     selected?: boolean;
+    hoverSound?: boolean;
     onClick?: () => void;
     innerRef?: React.Ref<HTMLDivElement>;
     slotRef?: React.Ref<HTMLDivElement>;
@@ -667,6 +945,7 @@ export const Card: React.FC<CardProps> = ({
     card,
     cardType,
     selected = false,
+    hoverSound = false,
     onClick,
     innerRef,
     slotRef,
@@ -682,6 +961,7 @@ export const Card: React.FC<CardProps> = ({
         <div
             ref={slotRef}
             data-slot-attr={slotAttribute}
+            data-hover-sound={hoverSound ? "true" : undefined}
             className={[className, selected ? styles.selectedSpecialCard : ""].filter(Boolean).join(" ")}
             onClick={onClick}
             role={onClick ? "button" : undefined}
@@ -734,7 +1014,11 @@ export const CardFaces: React.FC<CardFacesProps> = ({ card, cardType }) => {
             </div>
 
             <div
-                className={[styles.cardFront, cardType === "playing" && isJoker ? styles.joker : ""].filter(Boolean).join(" ")}
+                className={[
+                    styles.cardFront,
+                    cardType === "playing" && isJoker ? styles.joker : "",
+                    cardType === "special" && specialInfo?.isHeld ? styles.heldCardFront : "",
+                ].filter(Boolean).join(" ")}
                 style={cardType === "playing" ? { color: playingInfo?.color } : undefined}
             >
                 {cardType === "special" && (
@@ -744,7 +1028,7 @@ export const CardFaces: React.FC<CardFacesProps> = ({ card, cardType }) => {
                         {specialInfo?.imgSrc ? (
                             <img src={specialInfo.imgSrc} alt={specialInfo.label} className={styles.specialImage} draggable={false} />
                         ) : (
-                            <span>{specialInfo?.label ?? "Special"}</span>
+                            <span className={styles.specialFallbackLabel}>{specialInfo?.label ?? "Special"}</span>
                         )}
                         <img style={{ bottom: 1, left: 1 }} className={styles.specialMark} src={specialSmallMark} alt="" draggable={false} />
                         <img style={{ bottom: 1, right: 1 }} className={styles.specialMark} src={specialSmallMark} alt="" draggable={false} />

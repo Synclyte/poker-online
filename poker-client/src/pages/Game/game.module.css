@@ -636,6 +636,47 @@
     text-align: center;
 }
 
+.specialCardMeta {
+    font-size: 1.2rem;
+    line-height: 1;
+    white-space: nowrap;
+    text-align: center;
+}
+
+.rarityCommon {
+    color: #b8bcc8;
+}
+
+.rarityUncommon {
+    color: #31b160;
+}
+
+.rarityRare {
+    color: #658bfc;
+}
+
+.rarityLegendary {
+    color: #662c91;
+}
+
+.heldCardFront,
+.modifierPixelBox.heldModifierPixelBox {
+    background: #434344;
+}
+
+.specialFallbackLabel {
+    font-size: calc(var(--card-height) * 0.16) !important;
+    line-height: 1.05 !important;
+    text-align: center;
+    padding: 0 3px;
+    color: #1a1a24;
+    word-break: break-word;
+}
+
+.heldCardFront .specialFallbackLabel {
+    color: var(--text-colour);
+}
+
 .specialCardHand {
     display: flex;
     flex-wrap: nowrap;

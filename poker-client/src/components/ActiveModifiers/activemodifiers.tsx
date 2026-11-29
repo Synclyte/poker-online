@@ -26,7 +26,10 @@ export const ActiveModifiers: React.FC<ActiveModifiersProps> = ({ displayedModif
                         <span className={styles.modifierDuration}>{mod.duration}</span>
                     </div>
                     <PixelBox
-                        innerClassName={styles.modifierPixelBox}
+                        innerClassName={[
+                            styles.modifierPixelBox,
+                            mod.isHeld ? styles.heldModifierPixelBox : "",
+                        ].filter(Boolean).join(" ")}
                         borderColour='var(--special-colour)'
                         backgroundColour="#1a1a24"
                     >
