@@ -41,9 +41,12 @@ pub enum GameError {
     SpecialCardsFull,
     DuplicateConfigID,
     PrimaryMoveAlreadyMade,
-    HandSwapFailed,
     CardAlreadyVisible,
     HeldCardNotUsable,
+    PreflopOnly,
+    VendingOutOfStock,
+    NotEnoughChips,
+    NoCardToMimic,
 }
 impl fmt::Display for GameError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -68,9 +71,12 @@ impl fmt::Display for GameError {
             Self::SpecialCardsFull => "Could not deal special card: already full",
             Self::DuplicateConfigID => "Provided configuration contained duplicate user IDs",
             Self::PrimaryMoveAlreadyMade => "Already performed primary action",
-            Self::HandSwapFailed => "Hand swap failed: target has better hand",
             Self::CardAlreadyVisible => "Target card is already revealed to you",
             Self::HeldCardNotUsable => "Held special cards cannot be played directly",
+            Self::PreflopOnly => "This special card can only be played during preflop",
+            Self::VendingOutOfStock => "The vending machine is out of stock",
+            Self::NotEnoughChips => "Not enough chips",
+            Self::NoCardToMimic => "No consumable special card has been played yet",
         };
 
         f.write_str(message)
@@ -82,9 +88,12 @@ impl GameError {
             Self::RaiseBlocked
             | Self::SpecialCardsBlocked
             | Self::SpecialCardsFull
-            | Self::HandSwapFailed
             | Self::CardAlreadyVisible
-            | Self::HeldCardNotUsable => ErrorType::Warning,
+            | Self::HeldCardNotUsable
+            | Self::PreflopOnly
+            | Self::VendingOutOfStock
+            | Self::NotEnoughChips
+            | Self::NoCardToMimic => ErrorType::Warning,
             _ => ErrorType::Error
         }
     }
@@ -124,6 +133,7 @@ pub(crate) struct Player {
     special_cards: Vec<SpecialCard>,
     pub(crate) extra_special_capacity: usize,
     pub(crate) sapling_multipliers_tenths: Vec<u32>,
+    pub(crate) vending_stock: usize,
     id: usize,
     acted: bool,
     turn_ended: bool,
@@ -142,6 +152,7 @@ impl Player {
             special_cards: Vec::new(), 
             extra_special_capacity: 0,
             sapling_multipliers_tenths: Vec::new(),
+            vending_stock: 0,
             id, 
             acted: false, 
             turn_ended: false, 
@@ -423,9 +434,13 @@ pub(crate) enum MoveAction {
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         after_showdown: bool,
     },
+    LoseChips {
+        amount: i32,
+    },
     SwapBot,
     SwapHuman,
     DraftSkippedFull,
+    HandSwapFailed,
 }
 
 pub struct Game {
@@ -602,6 +617,7 @@ impl Game {
             p.special_cards = Vec::new();
             p.extra_special_capacity = 0;
             p.sapling_multipliers_tenths.clear();
+            p.vending_stock = 0;
         });
 
         self.deck = self.ctx.deck_type.get_associated_deck();
@@ -1015,6 +1031,7 @@ impl Game {
             }
         }
 
+        let is_private_action = matches!(&logged_action, Action::PlaySpecial { card, .. } if card.is_held());
         events.push(MoveEvent { 
             actor_id: Some(player_id), 
             action: MoveAction::Action {
@@ -1023,7 +1040,7 @@ impl Game {
                 round_bet: round_bet_after,
                 total_bet: total_bet_after,
             }, 
-            private: false 
+            private: is_private_action 
         });
 
         // ensures events caused by an action are always queued after the action itself
@@ -1101,7 +1118,9 @@ impl Game {
                     player.round_bet -= contribution;
                     
                     self.pots[pot_i].amount += contribution;
-                    self.pots[pot_i].players.push(player.id);
+                    if !self.pots[pot_i].players.contains(&player.id) {
+                        self.pots[pot_i].players.push(player.id);
+                    }
                 }
             }
 
@@ -1539,8 +1558,58 @@ impl Game {
         self.prepare_winner_drafts(&[winner_id], raw_pot, total_chips, false, events);
     }
 
+    pub(crate) fn vending_machine_cost(&self) -> i32 {
+        if self.ctx.blind_size <= 0 {
+            0
+        } else {
+            ((self.ctx.blind_size as f64 * self.special.ante_multiplier() * 0.5).round() as i32).max(1)
+        }
+    }
+
+    pub(crate) fn draft_star_pot_bonus(&self) -> i32 {
+        (self.ctx.blind_size as f64 * self.special.ante_multiplier() * 15.0).round() as i32
+    }
+
+    pub(crate) fn add_pot_bonus(&mut self, bonus: i32) {
+        if bonus <= 0 {
+            return;
+        }
+        if self.pots.is_empty() {
+            let active_players: Vec<usize> = self
+                .players
+                .iter()
+                .filter(|p| !p.folded)
+                .map(|p| p.id)
+                .collect();
+            self.pots.push(Pot {
+                amount: bonus,
+                players: active_players,
+            });
+        } else {
+            self.pots[0].amount += bonus;
+        }
+    }
+
+    pub(crate) fn can_use_vending_machine(&self, player_index: usize) -> bool {
+        let player = &self.players[player_index];
+        player.special_cards.contains(&SpecialCard::VendingMachine)
+            && player.vending_stock > 0
+            && player.chips >= self.vending_machine_cost()
+            && player.special_cards.len() < self.player_special_card_limit(player_index)
+    }
+
     pub(crate) fn player_has_usable_specials(&self, player: &Player) -> bool {
-        !self.special.specials_blocked() && player.special_cards.iter().any(|c| c.is_consumable())
+        if self.special.specials_blocked() {
+            return false;
+        }
+        player.special_cards.iter().any(|&c| match c {
+            SpecialCard::VendingMachine => self
+                .get_player_index(player.id)
+                .is_ok_and(|idx| self.can_use_vending_machine(idx)),
+            SpecialCard::DraftStar => self.round == Round::Preflop,
+            SpecialCard::CardMimic => self.special.last_played_consumable.is_some(),
+            _ => c.is_consumable(),
+        })
     }
 
     pub(crate) fn apply_income_boost(&self, player_index: usize, base_amount: i32) -> i32 {
@@ -1599,7 +1668,57 @@ impl Game {
             .iter()
             .filter(|&&c| c == SpecialCard::PermanentMagnet)
             .count();
-        1.0 + 0.5 * (magnet_count as f64)
+        1.0 + 0.75 * (magnet_count as f64)
+    }
+
+    pub(crate) fn progress_luck(&self) -> f64 {
+        let progress = if self.ctx.round_limit <= 0 {
+            0.0
+        } else {
+            (self.games_played as f64 / self.ctx.round_limit as f64).clamp(0.0, 1.0)
+        };
+        1.0 + progress
+    }
+
+    pub(crate) fn average_surviving_wealth(&self) -> f64 {
+        let (total, count) = self
+            .players
+            .iter()
+            .filter(|p| !p.remove && (p.chips + p.total_bet) > 0)
+            .fold((0i64, 0usize), |(sum, n), p| {
+                (sum + (p.chips + p.total_bet) as i64, n + 1)
+            });
+        if count > 0 && total > 0 {
+            total as f64 / count as f64
+        } else {
+            self.ctx.starting_chips.max(1) as f64
+        }
+    }
+
+    pub(crate) fn player_wealth_standing(&self, player_id: usize) -> f64 {
+        let Ok(idx) = self.get_player_index(player_id) else {
+            return 0.0;
+        };
+        let avg_wealth = self.average_surviving_wealth().max(1.0);
+        let p = &self.players[idx];
+        let wealth = (p.chips + p.total_bet).max(0) as f64;
+        let ratio = (wealth / avg_wealth).max(0.25);
+        ratio.log2().clamp(-1.0, 1.0)
+    }
+
+    pub(crate) fn player_comeback_luck_multiplier(&self, player_id: usize) -> f64 {
+        let standing = self.player_wealth_standing(player_id);
+        1.0 + special::COMEBACK_LUCK_BONUS * (-standing).max(0.0)
+    }
+
+    pub(crate) fn player_economy_role_multiplier(&self, player_id: usize) -> f64 {
+        let standing = self.player_wealth_standing(player_id);
+        special::WEALTH_ECONOMY_MAX_FACTOR.powf(-standing)
+    }
+
+    pub(crate) fn draft_pot_factor(&self, pot_amount: i32) -> f64 {
+        let two_stacks = (2.0 * self.average_surviving_wealth()).max(1.0);
+        (pot_amount.max(0) as f64 / two_stacks).clamp(0.0, 1.0)
     }
 
     pub(crate) fn player_winner_draft_size(&self, player_id: usize) -> usize {
@@ -1746,6 +1865,7 @@ impl Game {
         let effective_blind = ((self.ctx.blind_size as f64 * self.special.ante_multiplier()) as i32).max(1);
         let min_contested_pot = effective_blind + (effective_blind / 2);
         let pot_ratio = (pot_amount as f64 / total_chips as f64).clamp(0.0, 1.0);
+        let pot_factor = self.draft_pot_factor(pot_amount);
 
         // disables winner drafts if the pot is too small relative to the overall wealth of all players
         if pot_amount <= min_contested_pot || pot_ratio < 0.03 {
@@ -1797,7 +1917,7 @@ impl Game {
                 continue;
             }
 
-            let options = SpecialCard::draw_draft_options(draft_size, pot_ratio, luck_scale, Some(player_id), self);
+            let options = SpecialCard::draw_draft_options(draft_size, pot_factor, luck_scale, Some(player_id), self);
             if options.is_empty() {
                 continue;
             }
@@ -2262,8 +2382,9 @@ impl Game {
                 };
 
                 let pot_ratio = (chips as f64 / total_chips as f64).clamp(0.0, 1.0);
+                let pot_factor = self.draft_pot_factor(chips);
                 let draft_size = self.player_winner_draft_size(player_id);
-                let options = SpecialCard::draw_winner_draft_options(draft_size, pot_ratio, Some(player_id), self);
+                let options = SpecialCard::draw_winner_draft_options(draft_size, pot_factor, Some(player_id), self);
                 if options.is_empty() {
                     return Err(GameError::InvalidAction);
                 }

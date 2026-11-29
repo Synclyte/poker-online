@@ -33,11 +33,13 @@ export type MoveAction =
         cardIndex: number;
     }
     | { type: "gainChips"; amount: number; afterShowdown?: boolean }
+    | { type: "loseChips"; amount: number }
     | { type: "swapBot" }
     | { type: "swapHuman" }
     | { type: "replaceCommunity"; index: number }
     | { type: "replaceHole"; index: number }
-    | { type: "draftSkippedFull" };
+    | { type: "draftSkippedFull" }
+    | { type: "handSwapFailed" };
 
 export interface GameConfig {
     maxPlayers: number;
@@ -71,6 +73,7 @@ export interface PlayerState {
     specialCards: (CardView | null)[];
     specialCardLimit?: number;
     saplingPayouts?: number[];
+    vendingStock?: number;
     handType: string;
 }
 
@@ -89,6 +92,7 @@ export interface GameStateData {
         potMult: number;
         anteMult: number;
         gambleSuccessChance?: number;
+        lastPlayedConsumable?: string | null;
     };
     gamesPlayed?: number;
     maxBet?: number | null;
@@ -136,6 +140,7 @@ export interface SpecialCardInfo {
     imgSrc?: string;
     requiresTargetIndex?: boolean;
     isHeld?: boolean;
+    isUsableHeld?: boolean;
 }
 
 export interface ActiveModifierInfo {

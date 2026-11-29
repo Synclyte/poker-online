@@ -410,7 +410,7 @@ export function Game() {
         return delayFormula(1);
     };
 
-    const spawnCircleChipGain = (playerId: number, rawAmount: number) => {
+    const spawnCircleChipStream = (playerId: number, rawAmount: number, direction: "in" | "out") => {
         const canvas = canvasRef.current;
         const seatElem = seatRefs.current[playerId];
         if (!canvas || !seatElem || rawAmount <= 0) return 0;
@@ -421,8 +421,8 @@ export function Game() {
         const scaleX = canvas.width / (canvasRect.width || 1);
         const scaleY = canvas.height / (canvasRect.height || 1);
 
-        const endX = ((seatRect.left + seatRect.width / 2) - canvasRect.left) * scaleX;
-        const endY = ((seatRect.top + seatRect.height / 2) - canvasRect.top) * scaleY;
+        const centerX = ((seatRect.left + seatRect.width / 2) - canvasRect.left) * scaleX;
+        const centerY = ((seatRect.top + seatRect.height / 2) - canvasRect.top) * scaleY;
 
         const chipCounts = getChipCounts(rawAmount);
         const chipTypes: number[] = [];
@@ -452,18 +452,22 @@ export function Game() {
         for (let k = 0; k < totalChips; k++) {
             const angle = startAngleOffset + k * 2.39996323 + (Math.random() - 0.5) * 0.25;
             const radius = baseRadius + (Math.random() - 0.5) * 28 * avgScale;
-            const startX = endX + Math.cos(angle) * radius;
-            const startY = endY + Math.sin(angle) * radius;
-            const targetX = endX + (Math.random() - 0.5) * 14 * avgScale;
-            const targetY = endY + (Math.random() - 0.5) * 14 * avgScale;
+            const outerX = centerX + Math.cos(angle) * radius;
+            const outerY = centerY + Math.sin(angle) * radius;
+            const innerX = centerX + (Math.random() - 0.5) * 14 * avgScale;
+            const innerY = centerY + (Math.random() - 0.5) * 14 * avgScale;
+            const startX = direction === "in" ? outerX : innerX;
+            const startY = direction === "in" ? outerY : innerY;
+            const endX = direction === "in" ? innerX : outerX;
+            const endY = direction === "in" ? innerY : outerY;
 
             activeParticlesRef.current.push({
                 x: startX,
                 y: startY,
                 startX,
                 startY,
-                endX: targetX,
-                endY: targetY,
+                endX,
+                endY,
                 startTime: now + delayFormula((k + 0.5) / totalChips),
                 duration: 390 + Math.random() * 130,
                 type: chipTypes[k],
@@ -477,13 +481,13 @@ export function Game() {
         return delayFormula(1);
     };
 
-    const applyExternalChipGain = (playerId: number, amount: number) => {
-        if (amount <= 0 || !gameStateRef.current) return;
+    const applyExternalChipDelta = (playerId: number, delta: number) => {
+        if (delta === 0 || !gameStateRef.current) return;
         const newState = JSON.parse(JSON.stringify(gameStateRef.current)) as GameStateData;
         const player = newState.players.find(p => p.id === playerId);
         if (!player) return;
 
-        player.chips += amount;
+        player.chips = Math.max(0, player.chips + delta);
         setGameState(newState);
         gameStateRef.current = newState;
     };
@@ -599,9 +603,16 @@ export function Game() {
 
                 const animateExternalChipGain = async (playerId: number, amount: number) => {
                     if (amount <= 0) return;
-                    const delay = spawnCircleChipGain(playerId, amount);
+                    const delay = spawnCircleChipStream(playerId, amount, "in");
                     await wait(delay + timing.betChipAdded);
-                    applyExternalChipGain(playerId, amount);
+                    applyExternalChipDelta(playerId, amount);
+                };
+
+                const animateExternalChipLoss = async (playerId: number, amount: number) => {
+                    if (amount <= 0) return;
+                    const delay = spawnCircleChipStream(playerId, amount, "out");
+                    await wait(delay + timing.betChipAdded);
+                    applyExternalChipDelta(playerId, -amount);
                 };
 
                 let deckCardsDealtInBatch = 0;
@@ -980,7 +991,11 @@ export function Game() {
                             const actorId = event.actorId;
                             const cardValue = action.card;
                             if (actorId !== null && cardValue) {
-                                await playSpecialCardUseAnimation(actorId, cardValue);
+                                if (getSpecialCardInfo(cardValue).isHeld) {
+                                    soundManager.playSound("button_click");
+                                } else {
+                                    await playSpecialCardUseAnimation(actorId, cardValue);
+                                }
                             }
                             return;
                         }
@@ -1346,6 +1361,7 @@ export function Game() {
 
                             const revealedCard = nextPlayer.holeCards[cardIndex];
                             if (!revealedCard || revealedCard.visibility !== "visible" || !player.holeCards[cardIndex]) return;
+                            if (player.holeCards[cardIndex]?.visibility === "visible") return;
 
                             player.holeCards[cardIndex] = { ...revealedCard, visibility: "hidden" } as CardView;
                             applyState(structuredClone(viewState));
@@ -1377,8 +1393,18 @@ export function Game() {
                             }
                             return;
 
+                        case "loseChips":
+                            if (event.actorId !== null && event.action.amount > 0) {
+                                await animateExternalChipLoss(event.actorId, event.action.amount);
+                            }
+                            return;
+
                         case "draftSkippedFull":
                             showToast("Draft skipped: special card slots are full", "warning");
+                            return;
+
+                        case "handSwapFailed":
+                            showToast("Hand swap failed: target has better hand", "warning");
                             return;
 
                         case "swapBot":
@@ -1435,6 +1461,8 @@ export function Game() {
                     for (const ev of preHandEvents) {
                         if (ev.action.type === "gainChips" && ev.actorId !== null) {
                             await animateExternalChipGain(ev.actorId, ev.action.amount);
+                        } else if (ev.action.type === "loseChips" && ev.actorId !== null) {
+                            await animateExternalChipLoss(ev.actorId, ev.action.amount);
                         } else if (ev.action.type === "dealSpecial") {
                             await animateStructuralEvent(ev, nextState, false);
                         }
@@ -1739,7 +1767,7 @@ export function Game() {
         if (!socket || !selectedSpecialCardValue) return;
 
         const info = getSpecialCardInfo(selectedSpecialCardValue);
-        if (info.isHeld) return;
+        if (info.isHeld && !info.isUsableHeld) return;
         let targetId: number | undefined;
         let cardIndex: number | undefined;
 
@@ -2053,6 +2081,7 @@ export function Game() {
                 blindSize={config?.blindSize}
                 anteMult={gameState?.modifierVars?.anteMult}
                 gambleSuccessChance={gameState?.modifierVars?.gambleSuccessChance}
+                lastPlayedConsumable={gameState?.modifierVars?.lastPlayedConsumable}
                 boxBorderColour={boxBorderColour}
                 onPick={pickWinnerDraft}
                 onSkip={skipWinnerDraft}
@@ -2348,11 +2377,27 @@ export function Game() {
                                         }}
                                         renderCard={(card, index) => {
                                             const isSelected = selectedSpecialCardIndex === index;
+                                            const canSelectCard = Boolean(card && isMyTurn && !meInGame.acted);
+                                            const handleSelectCard = () => {
+                                                setSelectedSpecialCardIndex(prev => (prev === index ? null : index));
+                                                setSelectedSpecialTarget(null);
+                                                setSelectedTargetCardIndex(null);
+                                            };
 
                                             return (
                                                 <div
                                                     key={`special-slot-wrapper-${index}`}
-                                                    className={styles.specialSlotWrapper}
+                                                    className={[styles.specialSlotWrapper, card ? styles.specialSlotHasCard : ""].filter(Boolean).join(" ")}
+                                                    data-hover-sound={card ? "true" : undefined}
+                                                    role={canSelectCard ? "button" : undefined}
+                                                    tabIndex={canSelectCard ? 0 : undefined}
+                                                    onClick={canSelectCard ? handleSelectCard : undefined}
+                                                    onKeyDown={event => {
+                                                        if (canSelectCard && (event.key === "Enter" || event.key === " ")) {
+                                                            event.preventDefault();
+                                                            handleSelectCard();
+                                                        }
+                                                    }}
                                                     onMouseEnter={() => card ? setHoveredSpecialIndex(index) : undefined}
                                                     onMouseLeave={() => setHoveredSpecialIndex(null)}
                                                 >
@@ -2374,7 +2419,9 @@ export function Game() {
                                                             config?.blindSize,
                                                             gameState?.modifierVars?.anteMult,
                                                             gameState?.modifierVars?.gambleSuccessChance,
-                                                            saplingPayout
+                                                            saplingPayout,
+                                                            meInGame.vendingStock,
+                                                            gameState?.modifierVars?.lastPlayedConsumable
                                                         );
                                                         return (
                                                             <div
@@ -2418,7 +2465,6 @@ export function Game() {
                                                         key={`special-slot-${index}`}
                                                         slotAttribute={`special-${index}`}
                                                         card={card}
-                                                        hoverSound={Boolean(card)}
                                                         slotRef={element => {
                                                             specialSlotRefs.current[index] = element;
                                                         }}
@@ -2426,11 +2472,6 @@ export function Game() {
                                                             cardInnerRefs.current[`special-${index}`] = element;
                                                         }}
                                                         selected={isSelected}
-                                                        onClick={(card && isMyTurn && !meInGame.acted) ? () => {
-                                                            setSelectedSpecialCardIndex(prev => (prev === index ? null : index));
-                                                            setSelectedSpecialTarget(null);
-                                                            setSelectedTargetCardIndex(null);
-                                                        } : undefined}
                                                     />
                                                 </div>
                                             );
@@ -2447,14 +2488,40 @@ export function Game() {
                         <>
 
                             {selectedSpecialCardValue ? (() => {
-                                const isSelectedHeld = Boolean(getSpecialCardInfo(selectedSpecialCardValue).isHeld);
+                                const selectedInfo = getSpecialCardInfo(
+                                    selectedSpecialCardValue,
+                                    config?.blindSize,
+                                    gameState?.modifierVars?.anteMult,
+                                    gameState?.modifierVars?.gambleSuccessChance,
+                                    undefined,
+                                    meInGame.vendingStock,
+                                    gameState?.modifierVars?.lastPlayedConsumable
+                                );
+                                const isSelectedHeld = Boolean(selectedInfo.isHeld);
+                                const isSelectedUsableHeld = Boolean(selectedInfo.isUsableHeld);
+                                const vendingCost = (config?.blindSize ?? 20) <= 0
+                                    ? 0
+                                    : Math.max(1, Math.round((config?.blindSize ?? 20) * (gameState?.modifierVars?.anteMult ?? 1) * 0.5));
+                                const vendingBlocked =
+                                    selectedSpecialCardValue === "vending_machine" &&
+                                    ((meInGame.vendingStock ?? 0) <= 0 ||
+                                        meInGame.chips < vendingCost ||
+                                        meInGame.specialCards.length >= (meInGame.specialCardLimit ?? config?.specialCardLimit ?? 0));
+                                const draftStarBlocked =
+                                    selectedSpecialCardValue === "draft_star" &&
+                                    gameState?.roundName !== "preflop";
+                                const cardMimicBlocked =
+                                    selectedSpecialCardValue === "card_mimic" &&
+                                    !gameState?.modifierVars?.lastPlayedConsumable;
+                                const canUseSelectedSpecial = (!isSelectedHeld || isSelectedUsableHeld) && !vendingBlocked && !draftStarBlocked && !cardMimicBlocked;
+
                                 return (
                                 <div className={styles.turnBar}>
 
-                                    {!isSelectedHeld && (
-                                        <button type="button" className={styles.btnWrapper} disabled={isAnimating} onClick={playSelectedSpecialCard}>
+                                    {(!isSelectedHeld || isSelectedUsableHeld) && (
+                                        <button type="button" className={styles.btnWrapper} disabled={isAnimating || !canUseSelectedSpecial} onClick={playSelectedSpecialCard}>
                                             <PixelBox innerClassName={`${styles.btnInner} ${styles.btnPrimary}`} borderColour={boxBorderColour}>
-                                                Play
+                                                {isSelectedUsableHeld ? "Use" : "Play"}
                                             </PixelBox>
                                         </button>
                                     )}

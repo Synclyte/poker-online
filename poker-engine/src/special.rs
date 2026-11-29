@@ -16,6 +16,7 @@ pub(crate) struct SpecialState {
     pub(crate) ante_up_drawn_this_hand: bool,
     pub(crate) hand_bets: HashMap<usize, i32>,
     pub(crate) recycler_used_this_hand: HashSet<usize>,
+    pub(crate) last_played_consumable: Option<SpecialCard>,
 }
 impl SpecialState {
     pub(crate) fn active_modifiers(&self) -> &[Modifier] {
@@ -32,6 +33,19 @@ impl SpecialState {
 
     pub(crate) fn gamble_success_chance(&self) -> f64 {
         self.modifiers.vars.gamble_success_chance
+    }
+
+    pub(crate) fn draft_luck_multiplier(&self) -> f64 {
+        let bonus: usize = self
+            .modifiers
+            .active
+            .iter()
+            .filter_map(|m| match m.effect {
+                ModifierEffect::DraftLuckBoost { bonus_percent } => Some(bonus_percent),
+                _ => None,
+            })
+            .sum();
+        1.0 + (bonus as f64) / 100.0
     }
 
     pub(crate) fn blackjack_active(&self) -> bool {
@@ -177,6 +191,21 @@ pub(crate) fn on_event(event: GameEvent, game: &mut Game, move_events: &mut Vec<
                     if game.ctx.rng.random_bool(chance) {
                         let _ = give_special_card(candidate, 1, false, player_id, game, move_events);
                     }
+                }
+            }
+
+            for p_idx in 0..game.players.len() {
+                if game.players[p_idx].folded {
+                    continue;
+                }
+                let vending_count = game.players[p_idx]
+                    .special_cards
+                    .iter()
+                    .filter(|&&c| c == SpecialCard::VendingMachine)
+                    .count();
+                if vending_count > 0 {
+                    game.players[p_idx].vending_stock =
+                        game.players[p_idx].vending_stock.saturating_add(vending_count);
                 }
             }
         }
@@ -476,9 +505,13 @@ pub(crate) fn on_event(event: GameEvent, game: &mut Game, move_events: &mut Vec<
             game.special.ante_up_drawn_this_hand = false;
             game.special.hand_bets.clear();
             game.special.recycler_used_this_hand.clear();
+            game.special.last_played_consumable = None;
         }
         GameEvent::SpecialPlayed { player_id, card } => {
             if card.is_consumable() {
+                if card != SpecialCard::CardMimic {
+                    game.special.last_played_consumable = Some(card);
+                }
                 if let Ok(idx) = game.get_player_index(player_id) {
                     let refunder_count = game.players[idx]
                         .special_cards
@@ -579,6 +612,11 @@ pub(crate) fn on_event(event: GameEvent, game: &mut Game, move_events: &mut Vec<
                     game.sync_player_sapling_payouts(idx);
                 }
             }
+            if card == SpecialCard::VendingMachine {
+                if let Ok(idx) = game.get_player_index(player_id) {
+                    game.players[idx].vending_stock = game.players[idx].vending_stock.saturating_add(1);
+                }
+            }
         }
     }
 }
@@ -636,25 +674,29 @@ pub(crate) struct RoundModifiers {
     pub active: Vec<Modifier>,
     pub vars: ModifierVars,
 }
+pub(crate) fn ante_multiplier_for_uses(uses: usize) -> f64 {
+    1.0 + 0.25 * (uses as f64) * ((uses + 1) as f64)
+}
+
 impl RoundModifiers {
     pub(crate) fn recompute_vars(&mut self) {
         let mut pot_mult = 1.0;
-        let mut ante_mult = 1.0;
+        let mut ante_uses: usize = 0;
 
         for m in &self.active {
             match m.effect {
                 ModifierEffect::PotMultiplier { multiplier } => {
                     pot_mult *= multiplier;
                 }
-                ModifierEffect::AnteMultiplier { multiplier } => {
-                    ante_mult *= multiplier;
+                ModifierEffect::AnteMultiplier { uses, .. } => {
+                    ante_uses += uses;
                 }
                 _ => {}
             }
         }
 
         self.vars.pot_multiplier = pot_mult;
-        self.vars.ante_multiplier = ante_mult;
+        self.vars.ante_multiplier = ante_multiplier_for_uses(ante_uses);
     }
 
     pub(crate) fn player_turn(&mut self, player_id: usize) -> Vec<Modifier> {
@@ -827,6 +869,11 @@ impl RoundModifiers {
                     },
                     StackMode::Effect,
                 ) => first_id == second_id,
+                (
+                    ModifierEffect::DraftLuckBoost { .. },
+                    ModifierEffect::DraftLuckBoost { .. },
+                    StackMode::Effect,
+                ) => true,
                 (a, b, _) => a == b,
             };
 
@@ -845,10 +892,19 @@ impl RoundModifiers {
             match stack_mode {
                 StackMode::Effect => match (&mut self.active[i].effect, &modifier.effect) {
                     (
-                        ModifierEffect::AnteMultiplier { multiplier: first_mult },
-                        ModifierEffect::AnteMultiplier { multiplier: second_mult },
-                    )
-                    | (
+                        ModifierEffect::AnteMultiplier {
+                            multiplier: first_mult,
+                            uses: first_uses,
+                        },
+                        ModifierEffect::AnteMultiplier {
+                            uses: second_uses,
+                            ..
+                        },
+                    ) => {
+                        *first_uses += *second_uses;
+                        *first_mult = ante_multiplier_for_uses(*first_uses);
+                    }
+                    (
                         ModifierEffect::PotMultiplier { multiplier: first_mult },
                         ModifierEffect::PotMultiplier { multiplier: second_mult },
                     ) => {
@@ -880,6 +936,14 @@ impl RoundModifiers {
                         },
                         ModifierEffect::ElectromagnetBoost {
                             bonus_percent: second_bonus, ..
+                        },
+                    )
+                    | (
+                        ModifierEffect::DraftLuckBoost {
+                            bonus_percent: first_bonus,
+                        },
+                        ModifierEffect::DraftLuckBoost {
+                            bonus_percent: second_bonus,
                         },
                     ) => {
                         *first_bonus += *second_bonus;
@@ -1002,7 +1066,11 @@ impl DrawRule {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ModifierEffect {
     PotMultiplier { multiplier: f64 },
-    AnteMultiplier { multiplier: f64 },
+    AnteMultiplier {
+        multiplier: f64,
+        #[serde(skip)]
+        uses: usize,
+    },
     RevealCard { target_id: usize, card_index: usize, viewer_id: usize },
     RaisesBlocked,
     SpecialsBlocked,
@@ -1035,6 +1103,7 @@ pub(crate) enum ModifierEffect {
     ElectromagnetBoost { player_id: usize, bonus_percent: usize },
     HeldRecycler { player_id: usize, cards_per_discard: usize, used_this_hand: bool },
     HeldScavengerArm { player_id: usize, options: usize, luck_percent: usize },
+    DraftLuckBoost { bonus_percent: usize },
 }
 impl ModifierEffect {
     pub(crate) fn is_visible(&self, viewer_id: usize) -> bool {
@@ -1142,6 +1211,7 @@ pub(crate) enum StackMode {
 pub(crate) struct UseContext<'a> {
     pub player_id: usize,
     pub player_idx: usize,
+    #[allow(dead_code)]
     pub self_idx: usize,
     pub target_id: usize,
     pub card_index: usize,
@@ -1183,8 +1253,146 @@ pub(crate) struct CardDef {
     pub roles: Vec<CardRole>,
     pub target: TargetKind,
     pub stack_mode: StackMode,
-    pub pools: Vec<(CardPool, fn(f64) -> f64)>,
+    pub pools: Vec<CardPool>,
+    pub base_weight: f64,
     pub on_use: fn(UseContext<'_>) -> Result<(), GameError>,
+}
+
+pub(crate) const END_LUCK_MULTIPLIER: f64 = 2.0;
+pub(crate) const LUCK_DAMPING: f64 = 0.15;
+pub(crate) const EARLY_RARITY_PROBABILITIES: [f64; 4] = [0.60, 0.30, 0.09, 0.01];
+pub(crate) const LATE_RARITY_PROBABILITIES: [f64; 4] = [0.30, 0.46, 0.20, 0.04];
+pub(crate) const HELD_SPECIAL_CHANCE: f64 = 0.40;
+pub(crate) const COMEBACK_LUCK_BONUS: f64 = 0.30;
+pub(crate) const WEALTH_ECONOMY_MAX_FACTOR: f64 = 2.0;
+pub(crate) const DRAFT_POT_MULT_MIN: f64 = 0.75;
+pub(crate) const DRAFT_POT_MULT_MAX: f64 = 1.50;
+
+pub(crate) fn compress_luck(luck: f64) -> f64 {
+    let clamped = luck.max(0.05);
+    if clamped <= 1.0 || LUCK_DAMPING <= 0.0 {
+        clamped
+    } else {
+        1.0 + (1.0 + LUCK_DAMPING * (clamped - 1.0)).ln() / LUCK_DAMPING
+    }
+}
+
+pub(crate) fn rarity_probabilities(luck: f64) -> [f64; 4] {
+    let eff_luck = compress_luck(luck);
+    let eff_late = compress_luck(END_LUCK_MULTIPLIER);
+    let denom = eff_late.ln();
+    let early_base = EARLY_RARITY_PROBABILITIES[0];
+    let late_base = LATE_RARITY_PROBABILITIES[0];
+
+    let mut weights = [0.0f64; 4];
+    for r in 0..4 {
+        let exponent = if denom.abs() < 1e-12 || r == 0 {
+            0.0
+        } else {
+            ((LATE_RARITY_PROBABILITIES[r] / EARLY_RARITY_PROBABILITIES[r]) * (early_base / late_base)).ln() / denom
+        };
+        weights[r] = EARLY_RARITY_PROBABILITIES[r] * eff_luck.powf(exponent);
+    }
+
+    let sum: f64 = weights.iter().sum();
+    if sum > 0.0 {
+        for w in &mut weights {
+            *w /= sum;
+        }
+        weights
+    } else {
+        EARLY_RARITY_PROBABILITIES
+    }
+}
+
+fn ante_up_pity_chance(rounds_since_ante_up: u32, active_players: usize) -> f64 {
+    if rounds_since_ante_up == 0 {
+        return 0.0;
+    }
+    if rounds_since_ante_up >= ANTE_UP_PITY_MAX_ROUNDS {
+        return 1.0;
+    }
+    let ratio = (rounds_since_ante_up as f64) / (ANTE_UP_PITY_MAX_ROUNDS as f64);
+    let player_scale = ((active_players.max(1) as f64) * 0.5).max(1.0);
+    ((ratio * ratio) / player_scale).clamp(0.0, 1.0)
+}
+
+fn rarity_index(rarity: SpecialCardRarity) -> usize {
+    match rarity {
+        SpecialCardRarity::Common => 0,
+        SpecialCardRarity::Uncommon => 1,
+        SpecialCardRarity::Rare => 2,
+        SpecialCardRarity::Legendary => 3,
+    }
+}
+
+fn roll_card_from_pool(
+    pool: CardPool,
+    luck: f64,
+    allow_held: bool,
+    held_weight_mult: f64,
+    economy_mult: f64,
+    excluded: &[SpecialCard],
+    rng: &mut impl RngExt,
+) -> Option<SpecialCard> {
+    let eligible: Vec<SpecialCard> = ALL_SPECIAL_CARDS
+        .iter()
+        .copied()
+        .filter(|card| card.in_pool(pool) && !excluded.contains(card) && (allow_held || !card.is_held()))
+        .collect();
+    if eligible.is_empty() {
+        return None;
+    }
+
+    let rarity_probs = rarity_probabilities(luck);
+    let mut rarity_choices: Vec<(SpecialCardRarity, f64)> = Vec::new();
+    for rarity in [
+        SpecialCardRarity::Common,
+        SpecialCardRarity::Uncommon,
+        SpecialCardRarity::Rare,
+        SpecialCardRarity::Legendary,
+    ] {
+        if eligible.iter().any(|c| c.rarity() == rarity) {
+            rarity_choices.push((rarity, rarity_probs[rarity_index(rarity)]));
+        }
+    }
+
+    let chosen_rarity = pick_weighted_index(&rarity_choices, rng).map(|idx| rarity_choices[idx].0)?;
+    let in_rarity: Vec<SpecialCard> = eligible
+        .into_iter()
+        .filter(|c| c.rarity() == chosen_rarity)
+        .collect();
+
+    let (held_cards, consumable_cards): (Vec<SpecialCard>, Vec<SpecialCard>) =
+        in_rarity.into_iter().partition(|c| c.is_held());
+
+    let bucket = if allow_held && !held_cards.is_empty() && !consumable_cards.is_empty() {
+        let held_odds = HELD_SPECIAL_CHANCE * held_weight_mult.max(0.0);
+        let p_held = held_odds / (held_odds + (1.0 - HELD_SPECIAL_CHANCE));
+        if rng.random_bool(p_held.clamp(0.0, 1.0)) {
+            held_cards
+        } else {
+            consumable_cards
+        }
+    } else if !consumable_cards.is_empty() {
+        consumable_cards
+    } else {
+        held_cards
+    };
+
+    let weighted_bucket: Vec<(SpecialCard, f64)> = bucket
+        .into_iter()
+        .map(|card| {
+            let role_mult = if card.is_consumable() && card.has_role(CardRole::Economy) {
+                economy_mult
+            } else {
+                1.0
+            };
+            (card, card.base_weight() * role_mult)
+        })
+        .collect();
+
+    pick_weighted_index(&weighted_bucket, rng).map(|idx| weighted_bucket[idx].0)
 }
 
 fn add_force_draw(ctx: UseContext<'_>, rule: DrawRule) -> Result<(), GameError> {
@@ -1317,6 +1525,10 @@ pub(crate) enum SpecialCard {
     Electromagnet, // +10% luck; +30% luck until end of next round when a special card is discarded
     Recycler, // once per round, discarding a consumable special card grants a new random consumable of the same rarity
     ScavengerArm, // grants a reduced-luck draft when losing a contested showdown
+    VendingMachine, // stocks 1 (+1 per copy) special card per round. allows players to pay 0.5x blind to draw 1 card without consuming
+    OmniscientEye, // reveals all hole cards to everyone
+    DraftStar, // adds 10x blind cost to pot and boosts draft luck by +100% this hand. cant be used outside preflop
+    CardMimic, // gives a copy of the last played consumable special card this game
 }
 impl fmt::Display for SpecialCard {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1324,7 +1536,7 @@ impl fmt::Display for SpecialCard {
     }
 }
 
-pub(crate) const ALL_SPECIAL_CARDS: [SpecialCard; 53] = [
+pub(crate) const ALL_SPECIAL_CARDS: [SpecialCard; 57] = [
     SpecialCard::ReplaceCardSelf,
     SpecialCard::DrawCardSelf,
     SpecialCard::ReplaceCardCommunity,
@@ -1378,6 +1590,10 @@ pub(crate) const ALL_SPECIAL_CARDS: [SpecialCard; 53] = [
     SpecialCard::Electromagnet,
     SpecialCard::Recycler,
     SpecialCard::ScavengerArm,
+    SpecialCard::VendingMachine,
+    SpecialCard::OmniscientEye,
+    SpecialCard::DraftStar,
+    SpecialCard::CardMimic,
 ];
 
 impl SpecialCard {
@@ -1390,11 +1606,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Hand],
                 target: TargetKind::SelfCard,
                 stack_mode: StackMode::None,
-                pools: vec![
-                    (CardPool::Standard, |l| 3.0 * l),
-                    (CardPool::WinnerDraft, |l| 3.0 * l),
-                    (CardPool::SpecialBurst, |_| 1.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
+                base_weight: 1.0,
                 on_use: |ctx| {
                     let reference_card = ctx.game.players[ctx.player_idx]
                         .cards
@@ -1421,11 +1634,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Hand],
                 target: TargetKind::None,
                 stack_mode: StackMode::None,
-                pools: vec![
-                    (CardPool::Standard, |l| 1.5 * l),
-                    (CardPool::WinnerDraft, |l| 1.5 * l),
-                    (CardPool::SpecialBurst, |_| 1.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
+                base_weight: 1.0,
                 on_use: |ctx| {
                     ctx.game.deal_hole_card(ctx.player_id, ctx.events);
                     let drawn_index = ctx.game.players[ctx.player_idx].cards.len() - 1;
@@ -1441,11 +1651,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Board],
                 target: TargetKind::CommunityCard,
                 stack_mode: StackMode::None,
-                pools: vec![
-                    (CardPool::Standard, |_| 10.0),
-                    (CardPool::WinnerDraft, |_| 10.0),
-                    (CardPool::SpecialBurst, |_| 1.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
+                base_weight: 1.0,
                 on_use: |ctx| {
                     let reference_card = ctx.game.community.last().copied();
                     let card = draw_deck_card(ctx.game, DrawTarget::Community, reference_card, ctx.events);
@@ -1459,11 +1666,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Board],
                 target: TargetKind::CommunityCard,
                 stack_mode: StackMode::None,
-                pools: vec![
-                    (CardPool::Standard, |l| 1.0 * l),
-                    (CardPool::WinnerDraft, |l| 1.0 * l),
-                    (CardPool::SpecialBurst, |_| 1.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
+                base_weight: 1.0,
                 on_use: |ctx| ctx.game.remove_community_card(ctx.card_index, ctx.events),
             },
             SpecialCard::DrawCardCommunity => CardDef {
@@ -1473,11 +1677,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Board],
                 target: TargetKind::None,
                 stack_mode: StackMode::None,
-                pools: vec![
-                    (CardPool::Standard, |l| 1.0 * l),
-                    (CardPool::WinnerDraft, |l| 1.0 * l),
-                    (CardPool::SpecialBurst, |_| 1.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
+                base_weight: 1.0,
                 on_use: |ctx| {
                     ctx.game.deal_community_cards(1, ctx.events);
                     Ok(())
@@ -1490,11 +1691,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Hand],
                 target: TargetKind::OpponentCard,
                 stack_mode: StackMode::Separate,
-                pools: vec![
-                    (CardPool::Standard, |l| 3.0 * l),
-                    (CardPool::WinnerDraft, |l| 3.0 * l),
-                    (CardPool::SpecialBurst, |_| 1.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
+                base_weight: 1.0,
                 on_use: |ctx| {
                     let t_idx = ctx.game.get_player_index(ctx.target_id).unwrap_or(0);
                     let t_p = &mut ctx.game.players[t_idx];
@@ -1532,11 +1730,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Economy],
                 target: TargetKind::None,
                 stack_mode: StackMode::None,
-                pools: vec![
-                    (CardPool::Standard, |l| 0.9 * l.powi(2)),
-                    (CardPool::WinnerDraft, |l| 0.9 * l.powi(2)),
-                    (CardPool::SpecialBurst, |_| 1.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
+                base_weight: 1.0,
                 on_use: |ctx| {
                     let refund = withdraw_bet(ctx.player_id, ctx.player_idx, ctx.game, ctx.events);
                     ctx.game.players[ctx.player_idx].chips += refund;
@@ -1551,16 +1746,15 @@ impl SpecialCard {
                 roles: vec![CardRole::Economy],
                 target: TargetKind::None,
                 stack_mode: StackMode::Effect,
-                pools: vec![
-                    (CardPool::Standard, |l| 1.0 * l),
-                    (CardPool::WinnerDraft, |l| 1.0 * l),
-                    (CardPool::SpecialBurst, |_| 1.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
+                base_weight: 1.0,
                 on_use: |ctx| {
-                    let ante_mult = 2.0;
                     ctx.game.special.modifiers.combine_or_add_modifiers(
                         Modifier {
-                            effect: ModifierEffect::AnteMultiplier { multiplier: ante_mult },
+                            effect: ModifierEffect::AnteMultiplier {
+                                multiplier: ante_multiplier_for_uses(1),
+                                uses: 1,
+                            },
                             expiry: ModifierExpiry::OnGameEnd,
                             source: vec![ctx.player_id],
                         },
@@ -1577,11 +1771,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Economy],
                 target: TargetKind::None,
                 stack_mode: StackMode::Effect,
-                pools: vec![
-                    (CardPool::Standard, |l| 1.5 * l.powi(2)),
-                    (CardPool::WinnerDraft, |l| 1.5 * l.powi(2)),
-                    (CardPool::SpecialBurst, |_| 1.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
+                base_weight: 1.0,
                 on_use: |ctx| {
                     let pot_mult = 1.5;
                     ctx.game.special.modifiers.combine_or_add_modifiers(
@@ -1603,11 +1794,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Chaos],
                 target: TargetKind::None,
                 stack_mode: StackMode::Duration,
-                pools: vec![
-                    (CardPool::Standard, |_| 10.0),
-                    (CardPool::WinnerDraft, |_| 10.0),
-                    (CardPool::SpecialBurst, |_| 1.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
+                base_weight: 1.0,
                 on_use: |ctx| {
                     ctx.game.special.modifiers.combine_or_add_modifiers(
                         Modifier {
@@ -1630,11 +1818,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Chaos],
                 target: TargetKind::None,
                 stack_mode: StackMode::Duration,
-                pools: vec![
-                    (CardPool::Standard, |_| 10.0),
-                    (CardPool::WinnerDraft, |_| 10.0),
-                    (CardPool::SpecialBurst, |_| 1.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
+                base_weight: 1.0,
                 on_use: |ctx| {
                     ctx.game.special.modifiers.combine_or_add_modifiers(
                         Modifier {
@@ -1657,11 +1842,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Economy],
                 target: TargetKind::None,
                 stack_mode: StackMode::None,
-                pools: vec![
-                    (CardPool::Standard, |l| 3.0 * l),
-                    (CardPool::WinnerDraft, |l| 3.0 * l),
-                    (CardPool::SpecialBurst, |_| 1.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
+                base_weight: 1.0,
                 on_use: |ctx| {
                     let base_gain = (ctx.game.ctx.blind_size as f64 * ctx.game.special.ante_multiplier() * 2.5) as i32;
                     let gain = ctx.game.apply_income_boost(ctx.player_idx, base_gain);
@@ -1686,11 +1868,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Economy],
                 target: TargetKind::None,
                 stack_mode: StackMode::None,
-                pools: vec![
-                    (CardPool::Standard, |l| 3.0 * l),
-                    (CardPool::WinnerDraft, |l| 3.0 * l),
-                    (CardPool::SpecialBurst, |_| 1.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
+                base_weight: 1.0,
                 on_use: |ctx| {
                     if ctx.game.ctx.rng.random_bool(ctx.game.special.gamble_success_chance()) {
                         let base_gain = (ctx.game.ctx.blind_size as f64 * ctx.game.special.ante_multiplier() * 7.5) as i32;
@@ -1709,8 +1888,19 @@ impl SpecialCard {
                         ctx.game.special.modifiers.vars.gamble_success_chance *= 0.9;
                     } else {
                         withdraw_bet(ctx.player_id, ctx.player_idx, ctx.game, ctx.events);
-                        let player = &mut ctx.game.players[ctx.player_idx];
-                        player.chips = (player.chips as f64 * 0.5).round() as i32;
+                        let lost = {
+                            let player = &mut ctx.game.players[ctx.player_idx];
+                            let before = player.chips;
+                            player.chips = (player.chips as f64 * 0.5).round() as i32;
+                            before - player.chips
+                        };
+                        if lost > 0 {
+                            ctx.events.push(MoveEvent {
+                                actor_id: Some(ctx.player_id),
+                                action: MoveAction::LoseChips { amount: lost },
+                                private: false,
+                            });
+                        }
                         ctx.game.force_fold_player(ctx.player_idx, ctx.events);
                     }
                     Ok(())
@@ -1723,11 +1913,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Chaos],
                 target: TargetKind::None,
                 stack_mode: StackMode::Duration,
-                pools: vec![
-                    (CardPool::Standard, |_| 1.0),
-                    (CardPool::WinnerDraft, |l| 1.0 * l),
-                    (CardPool::SpecialBurst, |_| 1.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
+                base_weight: 1.0,
                 on_use: |ctx| {
                     // toggles hand eval function to blackjack
                     ctx.game.special.modifiers.combine_or_add_modifiers(
@@ -1751,10 +1938,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Board, CardRole::Hand],
                 target: TargetKind::None,
                 stack_mode: StackMode::Duration,
-                pools: vec![
-                    (CardPool::Standard, |_| 10.0),
-                    (CardPool::WinnerDraft, |_| 10.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft],
+                base_weight: 0.35,
                 on_use: |ctx| add_force_draw(ctx, DrawRule::Heart),
             },
             SpecialCard::DrawSpade => CardDef {
@@ -1764,10 +1949,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Board, CardRole::Hand],
                 target: TargetKind::None,
                 stack_mode: StackMode::Duration,
-                pools: vec![
-                    (CardPool::Standard, |_| 10.0),
-                    (CardPool::WinnerDraft, |_| 10.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft],
+                base_weight: 0.35,
                 on_use: |ctx| add_force_draw(ctx, DrawRule::Spade),
             },
             SpecialCard::DrawDiamond => CardDef {
@@ -1777,10 +1960,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Board, CardRole::Hand],
                 target: TargetKind::None,
                 stack_mode: StackMode::Duration,
-                pools: vec![
-                    (CardPool::Standard, |_| 10.0),
-                    (CardPool::WinnerDraft, |_| 10.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft],
+                base_weight: 0.35,
                 on_use: |ctx| add_force_draw(ctx, DrawRule::Diamond),
             },
             SpecialCard::DrawClub => CardDef {
@@ -1790,10 +1971,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Board, CardRole::Hand],
                 target: TargetKind::None,
                 stack_mode: StackMode::Duration,
-                pools: vec![
-                    (CardPool::Standard, |_| 10.0),
-                    (CardPool::WinnerDraft, |_| 10.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft],
+                base_weight: 0.35,
                 on_use: |ctx| add_force_draw(ctx, DrawRule::Club),
             },
             SpecialCard::DrawFace => CardDef {
@@ -1803,10 +1982,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Board, CardRole::Hand],
                 target: TargetKind::None,
                 stack_mode: StackMode::Duration,
-                pools: vec![
-                    (CardPool::Standard, |_| 7.5),
-                    (CardPool::WinnerDraft, |_| 7.5),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft],
+                base_weight: 0.35,
                 on_use: |ctx| add_force_draw(ctx, DrawRule::Face),
             },
             SpecialCard::DrawHigh => CardDef {
@@ -1816,10 +1993,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Board, CardRole::Hand],
                 target: TargetKind::None,
                 stack_mode: StackMode::Duration,
-                pools: vec![
-                    (CardPool::Standard, |_| 7.5),
-                    (CardPool::WinnerDraft, |_| 7.5),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft],
+                base_weight: 0.35,
                 on_use: |ctx| add_force_draw(ctx, DrawRule::High),
             },
             SpecialCard::DrawLow => CardDef {
@@ -1829,10 +2004,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Board, CardRole::Hand],
                 target: TargetKind::None,
                 stack_mode: StackMode::Duration,
-                pools: vec![
-                    (CardPool::Standard, |_| 7.5),
-                    (CardPool::WinnerDraft, |_| 7.5),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft],
+                base_weight: 0.35,
                 on_use: |ctx| add_force_draw(ctx, DrawRule::Low),
             },
             SpecialCard::DrawHigherThanLast => CardDef {
@@ -1842,10 +2015,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Board, CardRole::Hand],
                 target: TargetKind::None,
                 stack_mode: StackMode::Duration,
-                pools: vec![
-                    (CardPool::Standard, |l| 2.5 * l),
-                    (CardPool::WinnerDraft, |l| 2.5 * l),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft],
+                base_weight: 0.50,
                 on_use: |ctx| add_force_draw(ctx, DrawRule::HigherThanLast),
             },
             SpecialCard::DrawLowerThanLast => CardDef {
@@ -1855,10 +2026,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Board, CardRole::Hand],
                 target: TargetKind::None,
                 stack_mode: StackMode::Duration,
-                pools: vec![
-                    (CardPool::Standard, |l| 2.5 * l),
-                    (CardPool::WinnerDraft, |l| 2.5 * l),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft],
+                base_weight: 0.50,
                 on_use: |ctx| add_force_draw(ctx, DrawRule::LowerThanLast),
             },
             SpecialCard::DrawSameSuitAsLast => CardDef {
@@ -1868,10 +2037,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Board, CardRole::Hand],
                 target: TargetKind::None,
                 stack_mode: StackMode::Duration,
-                pools: vec![
-                    (CardPool::Standard, |l| 2.5 * l),
-                    (CardPool::WinnerDraft, |l| 2.5 * l),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft],
+                base_weight: 0.50,
                 on_use: |ctx| add_force_draw(ctx, DrawRule::SameSuitAsLast),
             },
             SpecialCard::InvalidateFlush => CardDef {
@@ -1881,10 +2048,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Chaos],
                 target: TargetKind::None,
                 stack_mode: StackMode::Duration,
-                pools: vec![
-                    (CardPool::Standard, |_| 5.0),
-                    (CardPool::WinnerDraft, |_| 5.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft],
+                base_weight: 0.40,
                 on_use: |ctx| add_invalidate_hand(ctx, HandType::Flush),
             },
             SpecialCard::InvalidateStraight => CardDef {
@@ -1894,10 +2059,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Chaos],
                 target: TargetKind::None,
                 stack_mode: StackMode::Duration,
-                pools: vec![
-                    (CardPool::Standard, |_| 5.0),
-                    (CardPool::WinnerDraft, |_| 5.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft],
+                base_weight: 0.40,
                 on_use: |ctx| add_invalidate_hand(ctx, HandType::Straight),
             },
             SpecialCard::InvalidateThreeOfAKind => CardDef {
@@ -1907,10 +2070,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Chaos],
                 target: TargetKind::None,
                 stack_mode: StackMode::Duration,
-                pools: vec![
-                    (CardPool::Standard, |_| 5.0),
-                    (CardPool::WinnerDraft, |_| 5.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft],
+                base_weight: 0.40,
                 on_use: |ctx| add_invalidate_hand(ctx, HandType::ThreeOfAKind),
             },
             SpecialCard::InvalidateTwoPair => CardDef {
@@ -1920,10 +2081,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Chaos],
                 target: TargetKind::None,
                 stack_mode: StackMode::Duration,
-                pools: vec![
-                    (CardPool::Standard, |_| 5.0),
-                    (CardPool::WinnerDraft, |_| 5.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft],
+                base_weight: 0.40,
                 on_use: |ctx| add_invalidate_hand(ctx, HandType::TwoPair),
             },
             SpecialCard::InvalidateFullHouse => CardDef {
@@ -1933,10 +2092,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Chaos],
                 target: TargetKind::None,
                 stack_mode: StackMode::Duration,
-                pools: vec![
-                    (CardPool::Standard, |_| 5.0),
-                    (CardPool::WinnerDraft, |_| 5.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft],
+                base_weight: 0.40,
                 on_use: |ctx| add_invalidate_hand(ctx, HandType::FullHouse),
             },
             SpecialCard::Special => CardDef {
@@ -1947,16 +2104,14 @@ impl SpecialCard {
                 target: TargetKind::None,
                 stack_mode: StackMode::None,
                 pools: vec![],
+                base_weight: 1.0,
                 on_use: |ctx| {
                     let count = 5;
                     let pool: Vec<(SpecialCard, f64)> = ALL_SPECIAL_CARDS
                         .iter()
                         .copied()
-                        .filter_map(|card| {
-                            card.pool_weight(CardPool::SpecialBurst, 1.0)
-                                .filter(|w| *w > 0.0)
-                                .map(|w| (card, w))
-                        })
+                        .filter(|card| card.in_pool(CardPool::SpecialBurst))
+                        .map(|card| (card, 1.0))
                         .collect();
 
                     if !pool.is_empty() {
@@ -1978,6 +2133,7 @@ impl SpecialCard {
                 target: TargetKind::None,
                 stack_mode: StackMode::Duration,
                 pools: vec![],
+                base_weight: 1.0,
                 on_use: |ctx| {
                     ctx.game.special.modifiers.combine_or_add_modifiers(
                         Modifier {
@@ -2000,11 +2156,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Hand],
                 target: TargetKind::OpponentPlayer,
                 stack_mode: StackMode::None,
-                pools: vec![
-                    (CardPool::Standard, |l| 1.5 * l),
-                    (CardPool::WinnerDraft, |l| 1.5 * l),
-                    (CardPool::SpecialBurst, |_| 1.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
+                base_weight: 1.0,
                 on_use: |ctx| {
                     let t_idx = ctx.game.get_player_index(ctx.target_id).unwrap_or(0);
                     let target = &ctx.game.players[t_idx];
@@ -2049,8 +2202,12 @@ impl SpecialCard {
 
                         Ok(())
                     } else {
-                        ctx.game.players[ctx.player_idx].special_cards.remove(ctx.self_idx);
-                        Err(GameError::HandSwapFailed)
+                        ctx.events.push(MoveEvent {
+                            actor_id: Some(ctx.player_id),
+                            action: MoveAction::HandSwapFailed,
+                            private: true,
+                        });
+                        Ok(())
                     }
                 },
             },
@@ -2061,11 +2218,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Board],
                 target: TargetKind::CommunityCard,
                 stack_mode: StackMode::None,
-                pools: vec![
-                    (CardPool::Standard, |l| 1.2 * l),
-                    (CardPool::WinnerDraft, |l| 1.2 * l),
-                    (CardPool::SpecialBurst, |_| 1.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
+                base_weight: 1.0,
                 on_use: |ctx| {
                     ctx.game.replace_community_card(ctx.card_index, ExpandedCard::get_joker(), ctx.events)
                 },
@@ -2077,9 +2231,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Chaos],
                 target: TargetKind::None,
                 stack_mode: StackMode::None,
-                pools: vec![
-                    (CardPool::WinnerDraft, |l| 0.5 * l.powi(2))
-                ],
+                pools: vec![CardPool::WinnerDraft],
+                base_weight: 1.0,
                 on_use: |ctx| {
                     let len = ctx.game.players.len();
                     for offset in 0..len {
@@ -2110,11 +2263,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Hand, CardRole::Board],
                 target: TargetKind::SelfOrCommunityCard,
                 stack_mode: StackMode::None,
-                pools: vec![
-                    (CardPool::Standard, |l| 3.0 * l),
-                    (CardPool::WinnerDraft, |l| 3.0 * l),
-                    (CardPool::SpecialBurst, |_| 1.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
+                base_weight: 1.0,
                 on_use: |ctx| {
                     let target_card = if ctx.target_id == ctx.player_id {
                         ctx.game.players[ctx.player_idx]
@@ -2151,11 +2301,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Hand],
                 target: TargetKind::SelfCard,
                 stack_mode: StackMode::None,
-                pools: vec![
-                    (CardPool::Standard, |l| 3.0 * l),
-                    (CardPool::WinnerDraft, |l| 3.0 * l),
-                    (CardPool::SpecialBurst, |_| 1.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
+                base_weight: 1.0,
                 on_use: |ctx| {
                     let cards = &ctx.game.players[ctx.player_idx].cards;
                     if ctx.card_index >= cards.len() {
@@ -2196,11 +2343,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Hand],
                 target: TargetKind::None,
                 stack_mode: StackMode::None,
-                pools: vec![
-                    (CardPool::Standard, |l| 2.0 * l),
-                    (CardPool::WinnerDraft, |l| 2.0 * l),
-                    (CardPool::SpecialBurst, |_| 1.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
+                base_weight: 1.0,
                 on_use: |ctx| {
                     let card_count = ctx.game.players[ctx.player_idx].cards.len();
                     for card_index in 0..card_count {
@@ -2230,11 +2374,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Economy],
                 target: TargetKind::None,
                 stack_mode: StackMode::Effect,
-                pools: vec![
-                    (CardPool::Standard, |l| (4.0 * l - 6.0).max(0f64)),
-                    (CardPool::WinnerDraft, |l| (4.0 * l - 6.0).max(0f64)),
-                    (CardPool::SpecialBurst, |_| 1.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
+                base_weight: 1.0,
                 on_use: |ctx| {
                     ctx.game.special.modifiers.combine_or_add_modifiers(
                         Modifier {
@@ -2257,11 +2398,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Economy],
                 target: TargetKind::None,
                 stack_mode: StackMode::Separate,
-                pools: vec![
-                    (CardPool::Standard, |l| (4.0 * l - 6.0).max(0f64)),
-                    (CardPool::WinnerDraft, |l| (4.0 * l - 6.0).max(0f64)),
-                    (CardPool::SpecialBurst, |_| 1.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
+                base_weight: 1.0,
                 on_use: |ctx| {
                     ctx.game.special.modifiers.combine_or_add_modifiers(
                         Modifier {
@@ -2288,11 +2426,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Economy],
                 target: TargetKind::None,
                 stack_mode: StackMode::Separate,
-                pools: vec![
-                    (CardPool::Standard, |l| 3.0 * l),
-                    (CardPool::WinnerDraft, |l| 3.0 * l),
-                    (CardPool::SpecialBurst, |_| 1.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
+                base_weight: 1.0,
                 on_use: |ctx| {
                     ctx.game.special.modifiers.combine_or_add_modifiers(
                         Modifier {
@@ -2315,6 +2450,7 @@ impl SpecialCard {
                 target: TargetKind::None,
                 stack_mode: StackMode::None,
                 pools: vec![],
+                base_weight: 1.0,
                 on_use: |ctx| {
                     let all_player_ids: Vec<usize> = ctx.game.players.iter().map(|p| p.id).collect();
                     for _ in 0..3 {
@@ -2349,11 +2485,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Chaos],
                 target: TargetKind::None,
                 stack_mode: StackMode::Effect,
-                pools: vec![
-                    (CardPool::Standard, |l| (0.5 * l.powi(2) - 2.0).max(0f64)),
-                    (CardPool::WinnerDraft, |l| (1.0 * l.powi(2) - 4.0).max(0f64)),
-                    (CardPool::SpecialBurst, |_| 1.0),
-                ],
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
+                base_weight: 1.0,
                 on_use: |ctx| {
                     ctx.game.players[ctx.player_idx].extra_special_capacity += 1;
                     ctx.game.special.modifiers.combine_or_add_modifiers(
@@ -2377,9 +2510,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Economy],
                 target: TargetKind::None,
                 stack_mode: StackMode::None,
-                pools: vec![
-                    (CardPool::WinnerDraft, |l| 1.0 * l),
-                ],
+                pools: vec![CardPool::WinnerDraft],
+                base_weight: 1.0,
                 on_use: |_| Err(GameError::HeldCardNotUsable),
             },
             SpecialCard::IncomeBoost => CardDef {
@@ -2389,9 +2521,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Economy],
                 target: TargetKind::None,
                 stack_mode: StackMode::None,
-                pools: vec![
-                    (CardPool::WinnerDraft, |l| 1.0 * l),
-                ],
+                pools: vec![CardPool::WinnerDraft],
+                base_weight: 1.0,
                 on_use: |_| Err(GameError::HeldCardNotUsable),
             },
             SpecialCard::CowboyHat => CardDef {
@@ -2401,9 +2532,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Economy],
                 target: TargetKind::None,
                 stack_mode: StackMode::None,
-                pools: vec![
-                    (CardPool::WinnerDraft, |l| 0.5 * l.powi(2)),
-                ],
+                pools: vec![CardPool::WinnerDraft],
+                base_weight: 1.0,
                 on_use: |_| Err(GameError::HeldCardNotUsable),
             },
             SpecialCard::Photocopier => CardDef {
@@ -2413,9 +2543,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Chaos],
                 target: TargetKind::None,
                 stack_mode: StackMode::None,
-                pools: vec![
-                    (CardPool::WinnerDraft, |l| (0.2 * l.powi(2) - 0.8).max(0f64)),
-                ],
+                pools: vec![CardPool::WinnerDraft],
+                base_weight: 1.0,
                 on_use: |_| Err(GameError::HeldCardNotUsable),
             },
             SpecialCard::FiveLeafClover => CardDef {
@@ -2425,9 +2554,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Economy, CardRole::Chaos],
                 target: TargetKind::None,
                 stack_mode: StackMode::None,
-                pools: vec![
-                    (CardPool::WinnerDraft, |l| 1.0 * l),
-                ],
+                pools: vec![CardPool::WinnerDraft],
+                base_weight: 1.0,
                 on_use: |_| Err(GameError::HeldCardNotUsable),
             },
             SpecialCard::Overdrafter => CardDef {
@@ -2437,9 +2565,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Economy, CardRole::Chaos],
                 target: TargetKind::None,
                 stack_mode: StackMode::None,
-                pools: vec![
-                    (CardPool::WinnerDraft, |l| 0.5 * l.powi(2)),
-                ],
+                pools: vec![CardPool::WinnerDraft],
+                base_weight: 1.0,
                 on_use: |_| Err(GameError::HeldCardNotUsable),
             },
             SpecialCard::PermanentMagnet => CardDef {
@@ -2449,9 +2576,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Chaos],
                 target: TargetKind::None,
                 stack_mode: StackMode::None,
-                pools: vec![
-                    (CardPool::WinnerDraft, |l| 0.5 * l.powi(2)),
-                ],
+                pools: vec![CardPool::WinnerDraft],
+                base_weight: 1.0,
                 on_use: |_| Err(GameError::HeldCardNotUsable),
             },
             SpecialCard::SpecialRefunder => CardDef {
@@ -2461,9 +2587,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Chaos],
                 target: TargetKind::None,
                 stack_mode: StackMode::None,
-                pools: vec![
-                    (CardPool::WinnerDraft, |l| 1.0 * l),
-                ],
+                pools: vec![CardPool::WinnerDraft],
+                base_weight: 1.0,
                 on_use: |_| Err(GameError::HeldCardNotUsable),
             },
             SpecialCard::Electromagnet => CardDef {
@@ -2473,9 +2598,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Chaos],
                 target: TargetKind::None,
                 stack_mode: StackMode::None,
-                pools: vec![
-                    (CardPool::WinnerDraft, |l| 0.5 * l.powi(2)),
-                ],
+                pools: vec![CardPool::WinnerDraft],
+                base_weight: 1.0,
                 on_use: |_| Err(GameError::HeldCardNotUsable),
             },
             SpecialCard::Recycler => CardDef {
@@ -2485,9 +2609,8 @@ impl SpecialCard {
                 roles: vec![CardRole::Chaos],
                 target: TargetKind::None,
                 stack_mode: StackMode::None,
-                pools: vec![
-                    (CardPool::WinnerDraft, |l| (0.2 * l.powi(2) - 0.8).max(0f64)),
-                ],
+                pools: vec![CardPool::WinnerDraft],
+                base_weight: 1.0,
                 on_use: |_| Err(GameError::HeldCardNotUsable),
             },
             SpecialCard::ScavengerArm => CardDef {
@@ -2497,10 +2620,125 @@ impl SpecialCard {
                 roles: vec![CardRole::Economy, CardRole::Chaos],
                 target: TargetKind::None,
                 stack_mode: StackMode::None,
-                pools: vec![
-                    (CardPool::WinnerDraft, |l| 0.5 * l.powi(2)),
-                ],
+                pools: vec![CardPool::WinnerDraft],
+                base_weight: 1.0,
                 on_use: |_| Err(GameError::HeldCardNotUsable),
+            },
+            SpecialCard::VendingMachine => CardDef {
+                kind: SpecialCardKind::Held,
+                rarity: SpecialCardRarity::Legendary,
+                id: "vending_machine",
+                roles: vec![CardRole::Economy, CardRole::Chaos],
+                target: TargetKind::None,
+                stack_mode: StackMode::None,
+                pools: vec![CardPool::WinnerDraft],
+                base_weight: 1.0,
+                on_use: |ctx| {
+                    if ctx.game.players[ctx.player_idx].vending_stock == 0 {
+                        return Err(GameError::VendingOutOfStock);
+                    }
+                    let cost = ctx.game.vending_machine_cost();
+                    if ctx.game.players[ctx.player_idx].chips < cost {
+                        return Err(GameError::NotEnoughChips);
+                    }
+                    let limit = ctx.game.player_special_card_limit(ctx.player_idx);
+                    if ctx.game.players[ctx.player_idx].special_cards.len() >= limit {
+                        return Err(GameError::SpecialCardsFull);
+                    }
+                    ctx.game.players[ctx.player_idx].chips -= cost;
+                    ctx.game.players[ctx.player_idx].vending_stock -= 1;
+                    if cost > 0 {
+                        ctx.events.push(MoveEvent {
+                            actor_id: Some(ctx.player_id),
+                            action: MoveAction::LoseChips { amount: cost },
+                            private: false,
+                        });
+                    }
+                    let drawn = SpecialCard::draw_special_cards(1, ctx.player_id, ctx.game);
+                    let dealt_count = drawn.len();
+                    if dealt_count > 0 {
+                        ctx.game.players[ctx.player_idx].special_cards.extend(drawn);
+                        ctx.events.push(MoveEvent {
+                            actor_id: Some(ctx.player_id),
+                            action: MoveAction::DealSpecial { count: dealt_count },
+                            private: false,
+                        });
+                    }
+                    Ok(())
+                },
+            },
+            SpecialCard::OmniscientEye => CardDef {
+                kind: SpecialCardKind::Consumable,
+                rarity: SpecialCardRarity::Legendary,
+                id: "omniscient_eye",
+                roles: vec![CardRole::Hand, CardRole::Chaos],
+                target: TargetKind::None,
+                stack_mode: StackMode::None,
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
+                base_weight: 1.0,
+                on_use: |ctx| {
+                    let all_player_ids: Vec<usize> = ctx.game.players.iter().map(|p| p.id).collect();
+                    for p in &mut ctx.game.players {
+                        if p.folded {
+                            continue;
+                        }
+                        let target_id = p.id;
+                        for (card_index, vis) in p.card_visibility.iter_mut().enumerate() {
+                            *vis = all_player_ids.clone();
+                            ctx.events.push(MoveEvent {
+                                actor_id: Some(ctx.player_id),
+                                action: MoveAction::RevealCard {
+                                    target_id,
+                                    card_index,
+                                },
+                                private: false,
+                            });
+                        }
+                    }
+                    Ok(())
+                },
+            },
+            SpecialCard::DraftStar => CardDef {
+                kind: SpecialCardKind::Consumable,
+                rarity: SpecialCardRarity::Legendary,
+                id: "draft_star",
+                roles: vec![CardRole::Economy, CardRole::Chaos],
+                target: TargetKind::None,
+                stack_mode: StackMode::Effect,
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
+                base_weight: 1.0,
+                on_use: |ctx| {
+                    if ctx.game.round != crate::Round::Preflop {
+                        return Err(GameError::PreflopOnly);
+                    }
+                    let bonus = ctx.game.draft_star_pot_bonus();
+                    ctx.game.add_pot_bonus(bonus);
+                    ctx.game.special.modifiers.combine_or_add_modifiers(
+                        Modifier {
+                            effect: ModifierEffect::DraftLuckBoost { bonus_percent: 100 },
+                            expiry: ModifierExpiry::OnHandEnd { count: 1 },
+                            source: vec![ctx.player_id],
+                        },
+                        ctx.stack_mode,
+                    );
+                    Ok(())
+                },
+            },
+            SpecialCard::CardMimic => CardDef {
+                kind: SpecialCardKind::Consumable,
+                rarity: SpecialCardRarity::Legendary,
+                id: "card_mimic",
+                roles: vec![CardRole::Chaos],
+                target: TargetKind::None,
+                stack_mode: StackMode::None,
+                pools: vec![CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
+                base_weight: 1.0,
+                on_use: |ctx| {
+                    let Some(copied) = ctx.game.special.last_played_consumable else {
+                        return Err(GameError::NoCardToMimic);
+                    };
+                    give_special_card(copied, 1, true, ctx.player_id, ctx.game, ctx.events)
+                },
             },
         }
     }
@@ -2518,6 +2756,10 @@ impl SpecialCard {
         self.def().kind == SpecialCardKind::Consumable
     }
 
+    pub(crate) fn is_usable_held(self) -> bool {
+        matches!(self, SpecialCard::VendingMachine)
+    }
+
     #[allow(dead_code)]
     pub(crate) fn has_role(self, role: CardRole) -> bool {
         self.def().roles.contains(&role)
@@ -2525,19 +2767,15 @@ impl SpecialCard {
 
     #[allow(dead_code)]
     pub(crate) fn in_pool(self, pool: CardPool) -> bool {
-        self.def().pools.iter().any(|(p, _)| *p == pool)
+        self.def().pools.contains(&pool)
     }
 
-    pub(crate) fn pool_weight(self, pool: CardPool, luck: f64) -> Option<f64> {
-        self.def()
-            .pools
-            .into_iter()
-            .find(|(p, _)| *p == pool)
-            .map(|(_, weight_fn)| weight_fn(luck))
+    pub(crate) fn base_weight(self) -> f64 {
+        self.def().base_weight
     }
 
     pub(crate) fn use_card(&self, player_id: usize, target_id: Option<usize>, card_index: Option<usize>, game: &mut Game, events: &mut Vec<MoveEvent>) -> Result<(), GameError> {
-        if self.is_held() {
+        if self.is_held() && !self.is_usable_held() {
             return Err(GameError::HeldCardNotUsable);
         }
         let t_id = target_id.unwrap_or(usize::MAX);
@@ -2616,16 +2854,18 @@ impl SpecialCard {
             events,
         })?;
         
-        game.players[player_idx].special_cards.remove(self_idx);
+        if self.is_consumable() {
+            game.players[player_idx].special_cards.remove(self_idx);
 
-        on_event(
-            GameEvent::SpecialPlayed {
-                player_id,
-                card: *self,
-            },
-            game,
-            events,
-        );
+            on_event(
+                GameEvent::SpecialPlayed {
+                    player_id,
+                    card: *self,
+                },
+                game,
+                events,
+            );
+        }
 
         Ok(())
     }
@@ -2654,74 +2894,30 @@ impl SpecialCard {
     }
 
     pub(crate) fn draw_special_cards(count: usize, player_id: usize, game: &mut Game) -> Vec<SpecialCard> {
-        let mut luck: f64 = 1.0;
-        // increase luck as game goes on - better cards over time
-        luck *= ((game.games_played as f64).sqrt() / 3.0) + 1.0;
-        // increase luck for active player with least chips (breaking ties randomly)
-        let min_wealth = game
-            .players
-            .iter()
-            .filter(|p| !p.folded)
-            .map(|p| p.chips + p.total_bet)
-            .min();
-        if let Some(min_w) = min_wealth {
-            let tied_ids: Vec<usize> = game
-                .players
-                .iter()
-                .filter(|p| !p.folded && p.chips + p.total_bet == min_w)
-                .map(|p| p.id)
-                .collect();
-            if !tied_ids.is_empty() {
-                let picked_id = tied_ids[game.ctx.rng.random_range(0..tied_ids.len())];
-                if picked_id == player_id {
-                    luck *= 1.4;
-                }
-            }
-        }
+        let luck = game.progress_luck()
+            * game.player_comeback_luck_multiplier(player_id)
+            * game.player_luck_multiplier(player_id);
+        let economy_mult = game.player_economy_role_multiplier(player_id);
+        let active_players = game.players.iter().filter(|p| !p.folded).count().max(1);
 
-        luck *= game.player_luck_multiplier(player_id);
-        let held_weight_mult = game.player_held_weight_multiplier(player_id);
-
-        let active_players = game.players.iter().filter(|p| !p.folded).count().max(1) as f64;
-        let mut cards_drawn: Vec<SpecialCard> = Vec::new();
+        let mut cards_drawn: Vec<SpecialCard> = Vec::with_capacity(count);
         for _ in 0..count {
-            if game.special.rounds_since_ante_up >= ANTE_UP_PITY_MAX_ROUNDS {
-                on_event(
-                    GameEvent::SpecialReceived {
-                        player_id,
-                        card: SpecialCard::AnteUp,
-                    },
-                    game,
-                    &mut Vec::new(),
-                );
-                cards_drawn.push(SpecialCard::AnteUp);
-                continue;
-            }
-
-            let pity_bonus = if game.special.rounds_since_ante_up > 0 {
-                3.0 * (game.special.rounds_since_ante_up as f64).powi(2) / active_players
+            let pity_chance = ante_up_pity_chance(game.special.rounds_since_ante_up, active_players);
+            let drawn_card = if pity_chance >= 1.0 || (pity_chance > 0.0 && game.ctx.rng.random_bool(pity_chance)) {
+                Some(SpecialCard::AnteUp)
             } else {
-                0.0
+                roll_card_from_pool(
+                    CardPool::Standard,
+                    luck,
+                    false,
+                    1.0,
+                    economy_mult,
+                    &[],
+                    &mut game.ctx.rng,
+                )
             };
 
-            let mut weighted_cards: Vec<(SpecialCard, f64)> = Vec::new();
-            for card in ALL_SPECIAL_CARDS {
-                let Some(mut weight) = card.pool_weight(CardPool::Standard, luck) else {
-                    continue;
-                };
-                if card.is_held() {
-                    weight *= held_weight_mult;
-                }
-                if card == SpecialCard::AnteUp {
-                    weight += pity_bonus;
-                }
-                if weight > 0.0 {
-                    weighted_cards.push((card, weight));
-                }
-            }
-
-            if let Some(card_idx) = pick_weighted_index(&weighted_cards, &mut game.ctx.rng) {
-                let drawn_card = weighted_cards[card_idx].0;
+            if let Some(drawn_card) = drawn_card {
                 on_event(
                     GameEvent::SpecialReceived {
                         player_id,
@@ -2739,38 +2935,42 @@ impl SpecialCard {
 
     /**
      * Draws count distinct special card options for a winner draft
-     * Card quality is scaled by pot ratio (the relative amount of value in the current pot)
+     * Card quality is scaled by normalized pot factor relative to 2x average stack
      */
-    pub(crate) fn draw_winner_draft_options(count: usize, pot_ratio: f64, player_id: Option<usize>, game: &mut Game) -> Vec<SpecialCard> {
-        Self::draw_draft_options(count, pot_ratio, 1.0, player_id, game)
+    pub(crate) fn draw_winner_draft_options(count: usize, pot_factor: f64, player_id: Option<usize>, game: &mut Game) -> Vec<SpecialCard> {
+        Self::draw_draft_options(count, pot_factor, 1.0, player_id, game)
     }
 
-    pub(crate) fn draw_draft_options(count: usize, pot_ratio: f64, draft_luck_scale: f64, player_id: Option<usize>, game: &mut Game) -> Vec<SpecialCard> {
-        let linear_t = ((pot_ratio - 0.02) / 0.45).clamp(0.0, 1.0);
-        let t = linear_t * linear_t;
+    pub(crate) fn draw_draft_options(count: usize, pot_factor: f64, draft_luck_scale: f64, player_id: Option<usize>, game: &mut Game) -> Vec<SpecialCard> {
+        let pot_t = ((pot_factor - 0.05) / 0.95).clamp(0.0, 1.0);
+        let pot_mult = DRAFT_POT_MULT_MIN + (DRAFT_POT_MULT_MAX - DRAFT_POT_MULT_MIN) * pot_t;
+        let progress = game.progress_luck();
+        let comeback = player_id.map_or(1.0, |pid| game.player_comeback_luck_multiplier(pid));
         let luck_mult = player_id.map_or(1.0, |pid| game.player_luck_multiplier(pid));
         let held_weight_mult = player_id.map_or(1.0, |pid| game.player_held_weight_multiplier(pid));
-        let draft_luck = (0.1 + 3.4 * t) * luck_mult * draft_luck_scale;
+        let economy_mult = player_id.map_or(1.0, |pid| game.player_economy_role_multiplier(pid));
+        let draft_luck_boost = game.special.draft_luck_multiplier();
+        let draft_luck = progress * pot_mult * comeback * luck_mult * draft_luck_boost * draft_luck_scale;
 
-        let mut pool: Vec<(SpecialCard, f64)> = ALL_SPECIAL_CARDS
+        let total_available = ALL_SPECIAL_CARDS
             .iter()
-            .copied()
-            .filter_map(|card| {
-                card.pool_weight(CardPool::WinnerDraft, draft_luck)
-                    .map(|w| if card.is_held() { w * held_weight_mult } else { w })
-                    .filter(|w| *w > 0.0)
-                    .map(|w| (card, w))
-            })
-            .collect();
-
-        let target_count = count.min(pool.len());
+            .filter(|c| c.in_pool(CardPool::WinnerDraft))
+            .count();
+        let target_count = count.min(total_available);
         let mut chosen = Vec::with_capacity(target_count);
 
         for _ in 0..target_count {
-            let Some(picked_idx) = pick_weighted_index(&pool, &mut game.ctx.rng) else {
+            let Some(card) = roll_card_from_pool(
+                CardPool::WinnerDraft,
+                draft_luck,
+                true,
+                held_weight_mult,
+                economy_mult,
+                &chosen,
+                &mut game.ctx.rng,
+            ) else {
                 break;
             };
-            let (card, _) = pool.swap_remove(picked_idx);
             chosen.push(card);
         }
 

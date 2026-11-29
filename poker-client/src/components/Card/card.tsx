@@ -129,7 +129,7 @@ export const specialCardInfo: Record<string, SpecialCardInfo> = {
     },
     ante_up: {
         label: "Ante Up",
-        description: "Doubles the blind and minimum raise costs permanently. Grants a Chip Boost special card on use",
+        description: "Permanently increases the blind and minimum raise multiplier by +0.5x (+0.5x more with each use). Grants a Chip Boost special card on use",
         target: "none",
         rarity: "rare",
         imgSrc: "/src/assets/special/special_ante_up.png",
@@ -463,6 +463,36 @@ export const specialCardInfo: Record<string, SpecialCardInfo> = {
         imgSrc: "/src/assets/special/special_scavenger_arm.png",
         isHeld: true,
     },
+    vending_machine: {
+        label: "Vending Machine",
+        description: "Stocks 1 special card per round. Pay 0.5x blind cost to buy a random special card",
+        target: "none",
+        rarity: "legendary",
+        imgSrc: "/src/assets/special/special_vending_machine.png",
+        isHeld: true,
+        isUsableHeld: true,
+    },
+    omniscient_eye: {
+        label: "Omniscient Eye",
+        description: "Reveals all hole cards to everyone",
+        target: "none",
+        rarity: "legendary",
+        imgSrc: "/src/assets/special/special_omniscient_eye.png",
+    },
+    draft_star: {
+        label: "Draft Star",
+        description: "Adds 15x blind cost to the pot and boosts draft luck by +100% this hand. Only usable in preflop",
+        target: "none",
+        rarity: "legendary",
+        imgSrc: "/src/assets/special/special_draft_star.png",
+    },
+    card_mimic: {
+        label: "Card Mimic",
+        description: "Grants a copy of the last consumable special card played this game",
+        target: "none",
+        rarity: "legendary",
+        imgSrc: "/src/assets/special/special_card_mimic.png",
+    },
 };
 
 const rarityDisplay: Record<SpecialCardRarity, { label: string; className: string }> = {
@@ -486,7 +516,9 @@ export function getSpecialCardInfo(
     blindSize?: number,
     anteMult?: number,
     gambleSuccessChance?: number,
-    saplingPayout?: number
+    saplingPayout?: number,
+    vendingStock?: number,
+    lastPlayedConsumable?: string | null
 ): SpecialCardInfo {
     if (!cardStr) {
         return { label: "Special", description: "No description", target: "none", rarity: "common" };
@@ -543,6 +575,35 @@ export function getSpecialCardInfo(
         finalInfo = {
             ...finalInfo,
             description: `Grants +${cowboyChips} chips when you reach showdown, scaling with blind cost`,
+        };
+    } else if (cardStr === "vending_machine") {
+        const cost = bSize <= 0 ? 0 : Math.max(1, Math.round(bSize * aMult * 0.5));
+        const stockText = vendingStock !== undefined ? ` (${vendingStock} stock)` : "";
+        finalInfo = {
+            ...finalInfo,
+            description: `Pay ${cost} chips to draw a random special card from stock. Stock increases by 1 per hand${stockText}`,
+        };
+    } else if (cardStr === "draft_star") {
+        const bonusChips = Math.round(bSize * aMult * 15);
+        finalInfo = {
+            ...finalInfo,
+            description: `Adds +${bonusChips} chips to the pot and boosts draft luck by +100% this hand. Only usable in preflop`,
+        };
+    } else if (cardStr === "card_mimic") {
+        const copiedLabel = lastPlayedConsumable ? (specialCardInfo[lastPlayedConsumable]?.label ?? lastPlayedConsumable) : null;
+        finalInfo = {
+            ...finalInfo,
+            description: copiedLabel
+                ? `Gain a copy of the last special card played (${copiedLabel})`
+                : "Gain a copy of the last special card played",
+        };
+    } else if (cardStr === "ante_up") {
+        // const uses = Math.max(0, Math.round((-1 + Math.sqrt(1 + 16 * Math.max(0, aMult - 1))) / 2));
+        // const nextIncrement = Math.round(0.5 * (uses + 1) * 100) / 100;
+        // const nextMult = Math.round((aMult + nextIncrement) * 100) / 100;
+        finalInfo = {
+            ...finalInfo,
+            description: `Permanently increases blind and minimum raise cost. Provides a Chip Boost special card on use`,
         };
     }
 
@@ -654,7 +715,7 @@ export function parseModifier(
             typeKey = "pot_multiplier";
             imgSrc = getSpecialCardInfo("pot_mult").imgSrc ?? imgSrc;
         } else if ("ante_multiplier" in mod.effect) {
-            const rawVal = mod.effect.ante_multiplier?.multiplier ?? 2.0;
+            const rawVal = mod.effect.ante_multiplier?.multiplier ?? 1.5;
             const val = Math.round(rawVal * 100) / 100;
             name = `Ante Multiplier (${val}x)`;
             description = `Multiplies minimum bets and blinds by ${val}x.`;
@@ -772,6 +833,12 @@ export function parseModifier(
             typeKey = "held_scavenger_arm";
             imgSrc = getSpecialCardInfo("scavenger_arm").imgSrc ?? imgSrc;
             isHeld = true;
+        } else if ("draft_luck_boost" in mod.effect) {
+            const pct = mod.effect.draft_luck_boost?.bonus_percent ?? 100;
+            name = `Draft Star (+${pct}%)`;
+            description = `Increases draft luck by ${pct}% for this hand`;
+            typeKey = "draft_luck_boost";
+            imgSrc = getSpecialCardInfo("draft_star").imgSrc ?? imgSrc;
         } else if ("held_permanent_magnet" in mod.effect) {
             const pct = mod.effect.held_permanent_magnet?.bonus_percent ?? 75;
             name = `Permanent Magnet (+${pct}%)`;

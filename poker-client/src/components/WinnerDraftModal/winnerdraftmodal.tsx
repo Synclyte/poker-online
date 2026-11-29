@@ -9,6 +9,7 @@ interface WinnerDraftModalProps {
     blindSize?: number;
     anteMult?: number;
     gambleSuccessChance?: number;
+    lastPlayedConsumable?: string | null;
     boxBorderColour: string;
     onPick: (choiceIndex: number) => void;
     onSkip: () => void;
@@ -20,6 +21,7 @@ export const WinnerDraftModal: React.FC<WinnerDraftModalProps> = ({
     blindSize,
     anteMult,
     gambleSuccessChance,
+    lastPlayedConsumable,
     boxBorderColour,
     onPick,
     onSkip,
@@ -51,6 +53,9 @@ export const WinnerDraftModal: React.FC<WinnerDraftModalProps> = ({
                             blindSize,
                             anteMult,
                             gambleSuccessChance,
+                            undefined,
+                            undefined,
+                            lastPlayedConsumable,
                         );
 
                         return (

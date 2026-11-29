@@ -49,6 +49,7 @@ pub(crate) struct PlayerState {
     pub special_cards: Vec<CardView>,
     pub special_card_limit: usize,
     pub sapling_payouts: Vec<i32>,
+    pub vending_stock: usize,
     pub hand_type: String,
 }
 
@@ -78,6 +79,7 @@ pub(crate) struct ModifierDisplayValues {
     pub pot_mult: f64,
     pub ante_mult: f64,
     pub gamble_success_chance: f64,
+    pub last_played_consumable: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -632,10 +634,10 @@ pub(crate) fn view_game_state(game: &Game, viewer_id: usize) -> GameState {
             String::new()
         };
 
-        let sapling_payouts = if p.id == viewer_id {
-            game.player_sapling_payouts(i)
+        let (sapling_payouts, vending_stock) = if p.id == viewer_id {
+            (game.player_sapling_payouts(i), p.vending_stock)
         } else {
-            Vec::new()
+            (Vec::new(), 0)
         };
 
         PlayerState {
@@ -651,6 +653,7 @@ pub(crate) fn view_game_state(game: &Game, viewer_id: usize) -> GameState {
             special_cards,
             special_card_limit: game.player_special_card_limit(i),
             sapling_payouts,
+            vending_stock,
             hand_type: hand_type_str,
         }
     }).collect();
@@ -682,7 +685,8 @@ pub(crate) fn view_game_state(game: &Game, viewer_id: usize) -> GameState {
         modifier_vars: ModifierDisplayValues { 
             pot_mult: game.special.pot_multiplier(), 
             ante_mult: game.special.ante_multiplier(), 
-            gamble_success_chance: game.special.gamble_success_chance(), 
+            gamble_success_chance: game.special.gamble_success_chance(),
+            last_played_consumable: game.special.last_played_consumable.map(|c| c.to_string()),
         },
         games_played: game.games_played,
         max_bet: game.get_current_max_bet(),
