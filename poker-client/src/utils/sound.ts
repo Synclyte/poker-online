@@ -122,13 +122,17 @@ class SoundManager {
 
             let audio = pool.find(a => a.paused || a.ended);
             if (!audio) {
-                audio = new Audio(src);
                 if (pool.length < 10) {
+                    audio = new Audio(src);
+                    pool.push(audio);
+                } else {
+                    audio = pool.shift()!;
                     pool.push(audio);
                 }
-            } else {
-                audio.currentTime = 0;
             }
+            try {
+                audio.currentTime = 0;
+            } catch { }
 
             const soundMultiplier = this.soundVolumeMultipliers.get(soundKey) ?? 0.5;
             audio.volume = Math.min(1, Math.max(0, this.volume * soundMultiplier * volumeScale));
@@ -211,23 +215,24 @@ class SoundManager {
             }
         }, true);
 
+        const hoverSelector = "button, .btnWrapper, [role='button'], [data-hover-sound='true'], input[type='submit'], input[type='button']";
+        let lastHoveredBtn: Element | null = null;
+
         document.addEventListener("mouseover", (e) => {
             const target = e.target as HTMLElement | null;
-            const btn = target?.closest("button, .btnWrapper, [role='button'], input[type='submit'], input[type='button']");
+            const btn = target?.closest(hoverSelector) ?? null;
+            if (btn === lastHoveredBtn) return;
+            lastHoveredBtn = btn;
             if (btn && !btn.hasAttribute("data-no-hover-sound") && !btn.closest("[data-no-hover-sound='true']")) {
-                if (!(btn as unknown as { _hasHoveredSFX?: boolean })._hasHoveredSFX) {
-                    (btn as unknown as { _hasHoveredSFX?: boolean })._hasHoveredSFX = true;
-                    this.playSound("button_hover", 0.5);
-                }
+                this.playSound("button_hover", 0.5);
             }
         }, true);
 
         document.addEventListener("mouseout", (e) => {
-            const target = e.target as HTMLElement | null;
-            const btn = target?.closest("button, .btnWrapper, [role='button'], input[type='submit'], input[type='button']");
+            if (!lastHoveredBtn) return;
             const related = e.relatedTarget as Node | null;
-            if (btn && (!related || !btn.contains(related))) {
-                delete (btn as unknown as { _hasHoveredSFX?: boolean })._hasHoveredSFX;
+            if (!related || !lastHoveredBtn.contains(related)) {
+                lastHoveredBtn = null;
             }
         }, true);
     }

@@ -826,7 +826,7 @@ function getCompleteConfig(config: any): GameConfig | undefined {
             blindSize: typeof parsedConfig.blindSize === "number" ? parsedConfig.blindSize : 20,
             minRaise: parsedConfig.minRaise ?? 10,
             startingChips: parsedConfig.startingChips ?? 1000,
-            specialCardLimit: typeof parsedConfig.specialCardLimit === "number" ? parsedConfig.specialCardLimit : 4,
+            specialCardLimit: typeof parsedConfig.specialCardLimit === "number" ? parsedConfig.specialCardLimit : 5,
             deckType: parsedConfig.deckType ?? "standard",
             turnTimeout: parsedConfig.turnTimeout ?? 40,
             isPrivate: parsedConfig.isPrivate ?? false,
@@ -1479,6 +1479,26 @@ io.on("connection", (socket: Socket) => {
                 broadcastGameState(room, pickResult.events);
             } catch (err) {
                 socket.emit("error", "Invalid draft selection");
+            }
+        });
+    });
+
+    socket.on("winnerDraftSkip", () => {
+        withGameContext(socket, false, (room, session) => {
+            try {
+                const skipResult = JSON.parse(room.game.skip_winner_draft(
+                    session.playerId
+                )) as MoveResult | ErrorResponse;
+
+                if (isError(skipResult)) return socket.emit(skipResult.responseType, skipResult.message);
+
+                if (room.game.get_round() !== "winnerdraft") {
+                    clearRoomDraftTimer(room.roomId);
+                }
+
+                broadcastGameState(room, skipResult.events);
+            } catch (err) {
+                socket.emit("error", "Failed to skip draft selection");
             }
         });
     });

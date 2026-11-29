@@ -1,6 +1,6 @@
 import React from 'react';
 import { PixelBox } from '../PixelBox/pixelbox';
-import { SpecialCard, getSpecialCardInfo } from '../Card/card';
+import { SpecialCard, SpecialCardMeta, getSpecialCardInfo } from '../Card/card';
 import styles from '../../pages/Game/game.module.css';
 
 interface WinnerDraftModalProps {
@@ -9,8 +9,10 @@ interface WinnerDraftModalProps {
     blindSize?: number;
     anteMult?: number;
     gambleSuccessChance?: number;
+    lastPlayedConsumable?: string | null;
     boxBorderColour: string;
     onPick: (choiceIndex: number) => void;
+    onSkip: () => void;
 }
 
 export const WinnerDraftModal: React.FC<WinnerDraftModalProps> = ({
@@ -19,8 +21,10 @@ export const WinnerDraftModal: React.FC<WinnerDraftModalProps> = ({
     blindSize,
     anteMult,
     gambleSuccessChance,
+    lastPlayedConsumable,
     boxBorderColour,
     onPick,
+    onSkip,
 }) => {
     if (!options || options.length === 0) return null;
 
@@ -49,6 +53,9 @@ export const WinnerDraftModal: React.FC<WinnerDraftModalProps> = ({
                             blindSize,
                             anteMult,
                             gambleSuccessChance,
+                            undefined,
+                            undefined,
+                            lastPlayedConsumable,
                         );
 
                         return (
@@ -61,6 +68,7 @@ export const WinnerDraftModal: React.FC<WinnerDraftModalProps> = ({
                                 <div className={styles.winnerDraftTooltip}>
                                     <strong>{info.label}</strong>
                                     <span className={styles.specialSelectionDesc}>{info.description}</span>
+                                    <SpecialCardMeta info={info} />
                                 </div>
                                 <PixelBox
                                     className={styles.winnerDraftOptionBox}
@@ -77,6 +85,16 @@ export const WinnerDraftModal: React.FC<WinnerDraftModalProps> = ({
                         );
                     })}
                 </div>
+
+                <button
+                    type="button"
+                    className={styles.btnWrapper}
+                    onClick={onSkip}
+                >
+                    <PixelBox innerClassName={styles.btnInner} borderColour={boxBorderColour}>
+                        Skip
+                    </PixelBox>
+                </button>
             </PixelBox>
         </div>
     );

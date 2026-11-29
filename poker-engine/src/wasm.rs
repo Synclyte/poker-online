@@ -84,6 +84,19 @@ impl GameAPI {
         }
     }
 
+    pub fn skip_winner_draft(&mut self, player_id: i32) -> String {
+        let result = (|| {
+            let player_id = api::parse_player_id(player_id)?;
+            let events = self.game.skip_winner_draft(player_id)?;
+            Ok::<_, GameError>((player_id, events))
+        })();
+
+        match result {
+            Ok((viewer_id, events)) => api::move_result_json(&self.game, viewer_id, events),
+            Err(error) => api::error_json(&error),
+        }
+    }
+
     pub fn timeout_winner_draft(&mut self) -> String {
         let events = self.game.timeout_winner_draft();
         api::move_result_json(&self.game, usize::MAX, events)

@@ -22,6 +22,7 @@ import {
 import {
     PlayingCard,
     SpecialCard,
+    SpecialCardMeta,
     CardFaces,
     getSpecialCardInfo,
     buildSpecialCardInnerHTML,
@@ -409,7 +410,7 @@ export function Game() {
         return delayFormula(1);
     };
 
-    const spawnCircleChipGain = (playerId: number, rawAmount: number) => {
+    const spawnCircleChipStream = (playerId: number, rawAmount: number, direction: "in" | "out") => {
         const canvas = canvasRef.current;
         const seatElem = seatRefs.current[playerId];
         if (!canvas || !seatElem || rawAmount <= 0) return 0;
@@ -420,8 +421,8 @@ export function Game() {
         const scaleX = canvas.width / (canvasRect.width || 1);
         const scaleY = canvas.height / (canvasRect.height || 1);
 
-        const endX = ((seatRect.left + seatRect.width / 2) - canvasRect.left) * scaleX;
-        const endY = ((seatRect.top + seatRect.height / 2) - canvasRect.top) * scaleY;
+        const centerX = ((seatRect.left + seatRect.width / 2) - canvasRect.left) * scaleX;
+        const centerY = ((seatRect.top + seatRect.height / 2) - canvasRect.top) * scaleY;
 
         const chipCounts = getChipCounts(rawAmount);
         const chipTypes: number[] = [];
@@ -451,18 +452,22 @@ export function Game() {
         for (let k = 0; k < totalChips; k++) {
             const angle = startAngleOffset + k * 2.39996323 + (Math.random() - 0.5) * 0.25;
             const radius = baseRadius + (Math.random() - 0.5) * 28 * avgScale;
-            const startX = endX + Math.cos(angle) * radius;
-            const startY = endY + Math.sin(angle) * radius;
-            const targetX = endX + (Math.random() - 0.5) * 14 * avgScale;
-            const targetY = endY + (Math.random() - 0.5) * 14 * avgScale;
+            const outerX = centerX + Math.cos(angle) * radius;
+            const outerY = centerY + Math.sin(angle) * radius;
+            const innerX = centerX + (Math.random() - 0.5) * 14 * avgScale;
+            const innerY = centerY + (Math.random() - 0.5) * 14 * avgScale;
+            const startX = direction === "in" ? outerX : innerX;
+            const startY = direction === "in" ? outerY : innerY;
+            const endX = direction === "in" ? innerX : outerX;
+            const endY = direction === "in" ? innerY : outerY;
 
             activeParticlesRef.current.push({
                 x: startX,
                 y: startY,
                 startX,
                 startY,
-                endX: targetX,
-                endY: targetY,
+                endX,
+                endY,
                 startTime: now + delayFormula((k + 0.5) / totalChips),
                 duration: 390 + Math.random() * 130,
                 type: chipTypes[k],
@@ -476,13 +481,13 @@ export function Game() {
         return delayFormula(1);
     };
 
-    const applyExternalChipGain = (playerId: number, amount: number) => {
-        if (amount <= 0 || !gameStateRef.current) return;
+    const applyExternalChipDelta = (playerId: number, delta: number) => {
+        if (delta === 0 || !gameStateRef.current) return;
         const newState = JSON.parse(JSON.stringify(gameStateRef.current)) as GameStateData;
         const player = newState.players.find(p => p.id === playerId);
         if (!player) return;
 
-        player.chips += amount;
+        player.chips = Math.max(0, player.chips + delta);
         setGameState(newState);
         gameStateRef.current = newState;
     };
@@ -598,9 +603,16 @@ export function Game() {
 
                 const animateExternalChipGain = async (playerId: number, amount: number) => {
                     if (amount <= 0) return;
-                    const delay = spawnCircleChipGain(playerId, amount);
+                    const delay = spawnCircleChipStream(playerId, amount, "in");
                     await wait(delay + timing.betChipAdded);
-                    applyExternalChipGain(playerId, amount);
+                    applyExternalChipDelta(playerId, amount);
+                };
+
+                const animateExternalChipLoss = async (playerId: number, amount: number) => {
+                    if (amount <= 0) return;
+                    const delay = spawnCircleChipStream(playerId, amount, "out");
+                    await wait(delay + timing.betChipAdded);
+                    applyExternalChipDelta(playerId, -amount);
                 };
 
                 let deckCardsDealtInBatch = 0;
@@ -680,11 +692,6 @@ export function Game() {
 
                 if (enteredPreflop) {
                     await clearTableStateForNewHand(nextState);
-                    for (const ev of preHandEvents) {
-                        if (ev.action.type === "gainChips" && ev.actorId !== null) {
-                            await animateExternalChipGain(ev.actorId, ev.action.amount);
-                        }
-                    }
                 }
 
                 const blindAmounts = new Map<number, number>();
@@ -833,6 +840,10 @@ export function Game() {
                         if (slotCardInnerElem) {
                             slotCardInnerElem.style.opacity = "0";
                         }
+                        if (slotElem.parentElement) {
+                            slotElem.parentElement.style.pointerEvents = "none";
+                        }
+                        setHoveredSpecialIndex(prev => (prev === (playedSlotIndex ?? 0) ? null : prev));
                     } else if (!isSelf) {
                         const seatElem = document.querySelector(`[data-seat-id="${actorId}"]`);
                         if (seatElem) {
@@ -892,6 +903,9 @@ export function Game() {
                         }
                         if (slotCardInnerElem) {
                             slotCardInnerElem.style.opacity = "";
+                        }
+                        if (slotElem?.parentElement) {
+                            slotElem.parentElement.style.pointerEvents = "";
                         }
                         if (animCard.parentNode) {
                             animCard.parentNode.removeChild(animCard);
@@ -977,7 +991,11 @@ export function Game() {
                             const actorId = event.actorId;
                             const cardValue = action.card;
                             if (actorId !== null && cardValue) {
-                                await playSpecialCardUseAnimation(actorId, cardValue);
+                                if (getSpecialCardInfo(cardValue).isHeld) {
+                                    soundManager.playSound("button_click");
+                                } else {
+                                    await playSpecialCardUseAnimation(actorId, cardValue);
+                                }
                             }
                             return;
                         }
@@ -995,6 +1013,13 @@ export function Game() {
                                     : `[data-seat-id="${actorId}"] .${styles.seatSpecialSlot} .${styles.cardInner}`;
 
                                 const target = await resolveTargetElement(refKey, selectorFallback);
+                                const slotWrapper = isSelf
+                                    ? (target?.closest(`.${styles.specialSlotWrapper}`) as HTMLElement | null)
+                                    : null;
+                                if (slotWrapper) {
+                                    slotWrapper.style.pointerEvents = "none";
+                                    setHoveredSpecialIndex(prev => (prev === cardIndex ? null : prev));
+                                }
                                 if (target) {
                                     soundManager.playSound("dissolve");
                                     await triggerInPlaceAnimation(target, target, styles.animatingDissolve, timing.dissolve);
@@ -1010,6 +1035,9 @@ export function Game() {
 
                                 if (target) {
                                     target.style.opacity = "";
+                                }
+                                if (slotWrapper) {
+                                    slotWrapper.style.pointerEvents = "";
                                 }
                             }
                             return;
@@ -1051,7 +1079,9 @@ export function Game() {
                     applyState: (state: GameStateData) => void;
                 }) => {
                     const needsFlip = nextCard.visibility === "visible";
-                    const hiddenCard: CardView = { visibility: "hidden" };
+                    const hiddenCard: CardView = needsFlip
+                        ? ({ ...nextCard, visibility: "hidden" } as CardView)
+                        : { visibility: "hidden" };
 
                     // start with card as face down
                     activeCards.push(hiddenCard);
@@ -1067,11 +1097,11 @@ export function Game() {
 
                         // then flip the card (if required)
                         if (needsFlip) {
-                            const flipPromise = triggerInPlaceAnimation(target, target, styles.animatingFlip, timing.flip);
-                            await wait(timing.flip / 2);
+                            await triggerInPlaceAnimation(target, target, styles.animatingFlip, timing.flip);
+                            target.classList.add(styles.cardFlipped);
                             activeCards[cardIndex] = nextCard;
                             applyState(structuredClone(viewState));
-                            await flipPromise;
+                            await nextFrame();
                         } else {
                             activeCards[cardIndex] = nextCard;
                             applyState(structuredClone(viewState));
@@ -1331,6 +1361,7 @@ export function Game() {
 
                             const revealedCard = nextPlayer.holeCards[cardIndex];
                             if (!revealedCard || revealedCard.visibility !== "visible" || !player.holeCards[cardIndex]) return;
+                            if (player.holeCards[cardIndex]?.visibility === "visible") return;
 
                             player.holeCards[cardIndex] = { ...revealedCard, visibility: "hidden" } as CardView;
                             applyState(structuredClone(viewState));
@@ -1362,8 +1393,18 @@ export function Game() {
                             }
                             return;
 
+                        case "loseChips":
+                            if (event.actorId !== null && event.action.amount > 0) {
+                                await animateExternalChipLoss(event.actorId, event.action.amount);
+                            }
+                            return;
+
                         case "draftSkippedFull":
-                            showToast("Winner draft skipped: special card slots are full", "warning");
+                            showToast("Draft skipped: special card slots are full", "warning");
+                            return;
+
+                        case "handSwapFailed":
+                            showToast("Hand swap failed: target has better hand", "warning");
                             return;
 
                         case "swapBot":
@@ -1414,6 +1455,18 @@ export function Game() {
                 if (!previousState) {
                     applyState(nextState);
                     continue;
+                }
+
+                if (enteredPreflop) {
+                    for (const ev of preHandEvents) {
+                        if (ev.action.type === "gainChips" && ev.actorId !== null) {
+                            await animateExternalChipGain(ev.actorId, ev.action.amount);
+                        } else if (ev.action.type === "loseChips" && ev.actorId !== null) {
+                            await animateExternalChipLoss(ev.actorId, ev.action.amount);
+                        } else if (ev.action.type === "dealSpecial") {
+                            await animateStructuralEvent(ev, nextState, false);
+                        }
+                    }
                 }
 
                 await animateInitialBlinds();
@@ -1714,6 +1767,7 @@ export function Game() {
         if (!socket || !selectedSpecialCardValue) return;
 
         const info = getSpecialCardInfo(selectedSpecialCardValue);
+        if (info.isHeld && !info.isUsableHeld) return;
         let targetId: number | undefined;
         let cardIndex: number | undefined;
 
@@ -1810,6 +1864,11 @@ export function Game() {
         socket.emit("winnerDraftPick", choiceIndex);
     };
 
+    const skipWinnerDraft = () => {
+        if (!socket) return;
+        socket.emit("winnerDraftSkip");
+    };
+
     const isMyTurn = meInGame?.isTurn && gameState?.roundName !== "room" && gameState?.roundName !== "preround" && gameState?.roundName !== "winnerdraft" && gameState?.roundName !== "showdown";
     const currentBetToCall = (gameState?.highestBet || 0) - (meInGame?.roundBet || 0);
 
@@ -1842,16 +1901,20 @@ export function Game() {
     }, [minRaisePossible, maxRaisePossible]);
 
     const activeModifiers: ActiveModifierInfo[] = useMemo(() => {
+        const typeCounts = new Map<string, number>();
         return (gameState?.modifiers ?? []).map((m: any, idx: number) =>
             parseModifier(m, idx, config?.blindSize, gameState?.modifierVars?.anteMult, gameState?.modifierVars?.potMult, {
                 myId,
                 players: gameState?.players,
                 lobbyPlayers,
+                totalPot: gameState?.overallSum,
+                typeCounts,
             })
         );
-    }, [gameState?.modifiers, config?.blindSize, gameState?.modifierVars?.anteMult, gameState?.modifierVars?.potMult, myId, gameState?.players, lobbyPlayers]);
+    }, [gameState?.modifiers, config?.blindSize, gameState?.modifierVars?.anteMult, gameState?.modifierVars?.potMult, gameState?.overallSum, myId, gameState?.players, lobbyPlayers]);
 
     const [displayedModifiers, setDisplayedModifiers] = useState<(ActiveModifierInfo & { isRemoving?: boolean })[]>([]);
+    const modifierRemoveTimersRef = useRef<Map<string, number>>(new Map());
 
     useEffect(() => {
         if (!isMyTurn || turnTimeRemaining === null || turnTimeRemaining > 5 || turnTimeRemaining <= 0) {
@@ -1868,30 +1931,6 @@ export function Game() {
 
     useEffect(() => {
         setDisplayedModifiers(prev => {
-            const nextIds = new Set(activeModifiers.map(m => m.id));
-            const hasRemovals = prev.some(p => !p.isRemoving && !nextIds.has(p.id));
-
-            if (!hasRemovals) {
-                const activeMap = new Map(activeModifiers.map(m => [m.id, m]));
-                const merged: (ActiveModifierInfo & { isRemoving?: boolean })[] = [];
-                for (const p of prev) {
-                    if (p.isRemoving) {
-                        merged.push(p);
-                    } else if (activeMap.has(p.id)) {
-                        merged.push(activeMap.get(p.id)!);
-                        activeMap.delete(p.id);
-                    }
-                }
-                for (const newMod of activeMap.values()) {
-                    merged.push(newMod);
-                }
-                return merged;
-            }
-
-            setTimeout(() => {
-                setDisplayedModifiers(current => current.filter(item => nextIds.has(item.id)));
-            }, 400);
-
             const activeMap = new Map(activeModifiers.map(m => [m.id, m]));
             const merged: (ActiveModifierInfo & { isRemoving?: boolean })[] = [];
 
@@ -1899,6 +1938,8 @@ export function Game() {
                 if (activeMap.has(p.id)) {
                     merged.push(activeMap.get(p.id)!);
                     activeMap.delete(p.id);
+                } else if (p.isRemoving) {
+                    merged.push(p);
                 } else {
                     merged.push({ ...p, isRemoving: true });
                 }
@@ -1909,6 +1950,35 @@ export function Game() {
             return merged;
         });
     }, [activeModifiers]);
+
+    useEffect(() => {
+        const removingIds = new Set(displayedModifiers.filter(m => m.isRemoving).map(m => m.id));
+
+        for (const [id, timerId] of modifierRemoveTimersRef.current.entries()) {
+            if (!removingIds.has(id)) {
+                window.clearTimeout(timerId);
+                modifierRemoveTimersRef.current.delete(id);
+            }
+        }
+
+        for (const id of removingIds) {
+            if (modifierRemoveTimersRef.current.has(id)) continue;
+            const timerId = window.setTimeout(() => {
+                modifierRemoveTimersRef.current.delete(id);
+                setDisplayedModifiers(current => current.filter(item => !(item.id === id && item.isRemoving)));
+            }, timing.dissolve);
+            modifierRemoveTimersRef.current.set(id, timerId);
+        }
+    }, [displayedModifiers]);
+
+    useEffect(() => {
+        return () => {
+            for (const timerId of modifierRemoveTimersRef.current.values()) {
+                window.clearTimeout(timerId);
+            }
+            modifierRemoveTimersRef.current.clear();
+        };
+    }, []);
 
     useEffect(() => {
         if (turnTimerIntervalRef.current) {
@@ -2011,8 +2081,10 @@ export function Game() {
                 blindSize={config?.blindSize}
                 anteMult={gameState?.modifierVars?.anteMult}
                 gambleSuccessChance={gameState?.modifierVars?.gambleSuccessChance}
+                lastPlayedConsumable={gameState?.modifierVars?.lastPlayedConsumable}
                 boxBorderColour={boxBorderColour}
                 onPick={pickWinnerDraft}
+                onSkip={skipWinnerDraft}
             />
 
             <EndGameModal
@@ -2305,20 +2377,51 @@ export function Game() {
                                         }}
                                         renderCard={(card, index) => {
                                             const isSelected = selectedSpecialCardIndex === index;
+                                            const canSelectCard = Boolean(card && isMyTurn && !meInGame.acted);
+                                            const handleSelectCard = () => {
+                                                setSelectedSpecialCardIndex(prev => (prev === index ? null : index));
+                                                setSelectedSpecialTarget(null);
+                                                setSelectedTargetCardIndex(null);
+                                            };
 
                                             return (
                                                 <div
                                                     key={`special-slot-wrapper-${index}`}
-                                                    className={styles.specialSlotWrapper}
+                                                    className={[styles.specialSlotWrapper, card ? styles.specialSlotHasCard : ""].filter(Boolean).join(" ")}
+                                                    data-hover-sound={card ? "true" : undefined}
+                                                    role={canSelectCard ? "button" : undefined}
+                                                    tabIndex={canSelectCard ? 0 : undefined}
+                                                    onClick={canSelectCard ? handleSelectCard : undefined}
+                                                    onKeyDown={event => {
+                                                        if (canSelectCard && (event.key === "Enter" || event.key === " ")) {
+                                                            event.preventDefault();
+                                                            handleSelectCard();
+                                                        }
+                                                    }}
                                                     onMouseEnter={() => card ? setHoveredSpecialIndex(index) : undefined}
                                                     onMouseLeave={() => setHoveredSpecialIndex(null)}
                                                 >
                                                     {card && (card as any).visibility === "visible" && (card as any).value && hoveredSpecialIndex === index && (() => {
+                                                        const cardValue = (card as any).value as string;
+                                                        let saplingPayout: number | undefined;
+                                                        if (cardValue === "chip_sapling") {
+                                                            let saplingIdx = 0;
+                                                            for (let i = 0; i < index; i += 1) {
+                                                                const prevCard = meInGame.specialCards[i];
+                                                                if (prevCard?.visibility === "visible" && prevCard.value === "chip_sapling") {
+                                                                    saplingIdx += 1;
+                                                                }
+                                                            }
+                                                            saplingPayout = meInGame.saplingPayouts?.[saplingIdx];
+                                                        }
                                                         const cardInfo = getSpecialCardInfo(
-                                                            (card as any).value,
+                                                            cardValue,
                                                             config?.blindSize,
                                                             gameState?.modifierVars?.anteMult,
-                                                            gameState?.modifierVars?.gambleSuccessChance
+                                                            gameState?.modifierVars?.gambleSuccessChance,
+                                                            saplingPayout,
+                                                            meInGame.vendingStock,
+                                                            gameState?.modifierVars?.lastPlayedConsumable
                                                         );
                                                         return (
                                                             <div
@@ -2329,6 +2432,7 @@ export function Game() {
                                                             >
                                                                 <strong>{cardInfo.label}</strong>
                                                                 <span className={styles.specialSelectionDesc}>{cardInfo.description}</span>
+                                                                <SpecialCardMeta info={cardInfo} />
 
                                                                 {isSelected && (
                                                                     <>
@@ -2368,11 +2472,6 @@ export function Game() {
                                                             cardInnerRefs.current[`special-${index}`] = element;
                                                         }}
                                                         selected={isSelected}
-                                                        onClick={(card && isMyTurn && !meInGame.acted) ? () => {
-                                                            setSelectedSpecialCardIndex(prev => (prev === index ? null : index));
-                                                            setSelectedSpecialTarget(null);
-                                                            setSelectedTargetCardIndex(null);
-                                                        } : undefined}
                                                     />
                                                 </div>
                                             );
@@ -2388,14 +2487,44 @@ export function Game() {
                     {isMyTurn && gameState?.roundName !== "room" && (
                         <>
 
-                            {selectedSpecialCardValue ? (
+                            {selectedSpecialCardValue ? (() => {
+                                const selectedInfo = getSpecialCardInfo(
+                                    selectedSpecialCardValue,
+                                    config?.blindSize,
+                                    gameState?.modifierVars?.anteMult,
+                                    gameState?.modifierVars?.gambleSuccessChance,
+                                    undefined,
+                                    meInGame.vendingStock,
+                                    gameState?.modifierVars?.lastPlayedConsumable
+                                );
+                                const isSelectedHeld = Boolean(selectedInfo.isHeld);
+                                const isSelectedUsableHeld = Boolean(selectedInfo.isUsableHeld);
+                                const vendingCost = (config?.blindSize ?? 20) <= 0
+                                    ? 0
+                                    : Math.max(1, Math.round((config?.blindSize ?? 20) * (gameState?.modifierVars?.anteMult ?? 1) * 0.5));
+                                const vendingBlocked =
+                                    selectedSpecialCardValue === "vending_machine" &&
+                                    ((meInGame.vendingStock ?? 0) <= 0 ||
+                                        meInGame.chips < vendingCost ||
+                                        meInGame.specialCards.length >= (meInGame.specialCardLimit ?? config?.specialCardLimit ?? 0));
+                                const draftStarBlocked =
+                                    selectedSpecialCardValue === "draft_star" &&
+                                    gameState?.roundName !== "preflop";
+                                const cardMimicBlocked =
+                                    selectedSpecialCardValue === "card_mimic" &&
+                                    !gameState?.modifierVars?.lastPlayedConsumable;
+                                const canUseSelectedSpecial = (!isSelectedHeld || isSelectedUsableHeld) && !vendingBlocked && !draftStarBlocked && !cardMimicBlocked;
+
+                                return (
                                 <div className={styles.turnBar}>
 
-                                    <button type="button" className={styles.btnWrapper} disabled={isAnimating} onClick={playSelectedSpecialCard}>
-                                        <PixelBox innerClassName={`${styles.btnInner} ${styles.btnPrimary}`} borderColour={boxBorderColour}>
-                                            Play
-                                        </PixelBox>
-                                    </button>
+                                    {(!isSelectedHeld || isSelectedUsableHeld) && (
+                                        <button type="button" className={styles.btnWrapper} disabled={isAnimating || !canUseSelectedSpecial} onClick={playSelectedSpecialCard}>
+                                            <PixelBox innerClassName={`${styles.btnInner} ${styles.btnPrimary}`} borderColour={boxBorderColour}>
+                                                {isSelectedUsableHeld ? "Use" : "Play"}
+                                            </PixelBox>
+                                        </button>
+                                    )}
 
                                     <button type="button" className={styles.btnWrapper} disabled={isAnimating} onClick={cancelSelectedSpecialCard}>
                                         <PixelBox innerClassName={styles.btnInner} borderColour={boxBorderColour}>
@@ -2409,7 +2538,8 @@ export function Game() {
                                         </PixelBox>
                                     </button>
                                 </div>
-                            ) : (
+                                );
+                            })() : (
                                 <div className={styles.turnBar}>
                                     <button type="button" className={styles.btnWrapper} disabled={meInGame.acted || isAnimating} onClick={() => sendPlayerMove("call")}>
                                         <PixelBox innerClassName={`${styles.btnInner} ${currentBetToCall > 0 ? styles.btnPrimary : ''}`} borderColour={boxBorderColour}>
@@ -2467,7 +2597,7 @@ export function Game() {
 
                     {gameState?.roundName === "winnerdraft" && !(gameState.winnerDraftOptions && gameState.winnerDraftOptions.length > 0) && (
                         <div className={styles.waitingNotice}>
-                            Winner is choosing a special card{draftTimeRemaining !== null ? ` (${draftTimeRemaining}s)` : "..."}
+                            Waiting for draft{draftTimeRemaining !== null ? ` (${draftTimeRemaining}s)` : "..."}
                         </div>
                     )}
 

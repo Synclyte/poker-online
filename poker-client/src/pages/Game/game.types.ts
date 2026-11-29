@@ -33,11 +33,13 @@ export type MoveAction =
         cardIndex: number;
     }
     | { type: "gainChips"; amount: number; afterShowdown?: boolean }
+    | { type: "loseChips"; amount: number }
     | { type: "swapBot" }
     | { type: "swapHuman" }
     | { type: "replaceCommunity"; index: number }
     | { type: "replaceHole"; index: number }
-    | { type: "draftSkippedFull" };
+    | { type: "draftSkippedFull" }
+    | { type: "handSwapFailed" };
 
 export interface GameConfig {
     maxPlayers: number;
@@ -70,6 +72,8 @@ export interface PlayerState {
     holeCards: (CardView | null)[];
     specialCards: (CardView | null)[];
     specialCardLimit?: number;
+    saplingPayouts?: number[];
+    vendingStock?: number;
     handType: string;
 }
 
@@ -88,6 +92,7 @@ export interface GameStateData {
         potMult: number;
         anteMult: number;
         gambleSuccessChance?: number;
+        lastPlayedConsumable?: string | null;
     };
     gamesPlayed?: number;
     maxBet?: number | null;
@@ -125,12 +130,17 @@ export interface ChipImageInfo {
     size: number;
 }
 
+export type SpecialCardRarity = "common" | "uncommon" | "rare" | "legendary";
+
 export interface SpecialCardInfo {
     label: string;
     description: string;
     target: "none" | "selfCard" | "selfOrCommunityCard" | "other" | "otherCard" | "communityCard";
+    rarity: SpecialCardRarity;
     imgSrc?: string;
     requiresTargetIndex?: boolean;
+    isHeld?: boolean;
+    isUsableHeld?: boolean;
 }
 
 export interface ActiveModifierInfo {
@@ -139,4 +149,5 @@ export interface ActiveModifierInfo {
     description: string;
     duration: string;
     imgSrc: string;
+    isHeld?: boolean;
 }
