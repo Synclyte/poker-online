@@ -363,7 +363,7 @@ export const specialCardInfo: Record<string, SpecialCardInfo> = {
     },
     draw: {
         label: "Draw",
-        description: "Small chance to obtain when drawing a hole card. Provides a revealed card to all players and the board, and 3 to you",
+        description: "Provides a revealed card to all players and the board, and 3 to you",
         target: "none",
         rarity: "legendary",
         imgSrc: "/src/assets/special/special_draw.png",
@@ -377,7 +377,7 @@ export const specialCardInfo: Record<string, SpecialCardInfo> = {
     },
     chip_sapling: {
         label: "Chip Sapling",
-        description: "Grants chips at the end of each hand. Decreases every hand down to a minimum",
+        description: "Grants a decreasing number of chips at the end of each hand",
         target: "none",
         rarity: "uncommon",
         imgSrc: "/src/assets/special/special_chip_sapling.png",
@@ -401,7 +401,7 @@ export const specialCardInfo: Record<string, SpecialCardInfo> = {
     },
     photocopier: {
         label: "Photocopier",
-        description: "At the start of each hand, picks a random consumable special card you hold to copy. Success chance depends on rarity",
+        description: "Attempts to copy a random owned consumable special card every hand. Success chance varies with target card rarity",
         target: "none",
         rarity: "legendary",
         imgSrc: "/src/assets/special/special_photocopier.png",
@@ -441,7 +441,7 @@ export const specialCardInfo: Record<string, SpecialCardInfo> = {
     },
     electromagnet: {
         label: "Electromagnet",
-        description: "+10% luck. Discarding a special card grants +30% luck until the end of the next round",
+        description: "Magnetises when discarding a special card, granting +30% luck until the end of the next round",
         target: "none",
         rarity: "rare",
         imgSrc: "/src/assets/special/special_electromagnet.png",
@@ -449,7 +449,7 @@ export const specialCardInfo: Record<string, SpecialCardInfo> = {
     },
     recycler: {
         label: "Recycler",
-        description: "Once per round, discarding a consumable special card grants a new random consumable of the same rarity",
+        description: "Allows you to recycle a consumed special card into another of equal rarity once per round by discard",
         target: "none",
         rarity: "legendary",
         imgSrc: "/src/assets/special/special_recycler.png",
@@ -457,9 +457,10 @@ export const specialCardInfo: Record<string, SpecialCardInfo> = {
     },
     scavenger_arm: {
         label: "Scavenger Arm",
-        description: "Grants access to a lesser special card draft when losing a showdown. Additional copies improve the draft",
+        description: "Provides access to an inferior special card draft when losing a showdown",
         target: "none",
         rarity: "rare",
+        imgSrc: "/src/assets/special/special_scavenger_arm.png",
         isHeld: true,
     },
 };
@@ -766,9 +767,10 @@ export function parseModifier(
             const data = mod.effect.held_scavenger_arm;
             const options = data?.options ?? 2;
             const luckPct = data?.luck_percent ?? 50;
-            name = `Scavenger Arm (${options} cards, ${luckPct}% luck)`;
-            description = `When you lose a contested showdown, draft from ${options} special cards at ${luckPct}% luck`;
+            name = `Scavenger Arm`;
+            description = `When losing a showdown, draft from ${options} special cards at ${luckPct}% luck`;
             typeKey = "held_scavenger_arm";
+            imgSrc = getSpecialCardInfo("scavenger_arm").imgSrc ?? imgSrc;
             isHeld = true;
         } else if ("held_permanent_magnet" in mod.effect) {
             const pct = mod.effect.held_permanent_magnet?.bonus_percent ?? 75;
@@ -790,7 +792,7 @@ export function parseModifier(
             const discardPct = data?.discard_bonus_percent ?? 30;
             const isActive = Boolean(data?.is_active);
             name = `Electromagnet (+${totalPct}%)`;
-            description = `Increases your luck by ${totalPct}%. Discarding grants +${discardPct}% luck until the end of the next round`;
+            description = `Magnetises when discarding a special card, granting +${discardPct}% luck until the end of the next round`;
             typeKey = "held_electromagnet";
             imgSrc = isActive
                 ? getAssetUrl("/src/assets/special/special_electromagnet_active.png")
@@ -808,7 +810,7 @@ export function parseModifier(
             const count = data?.cards_per_discard ?? 1;
             const used = Boolean(data?.used_this_hand);
             name = used ? "Recycler (Used)" : "Recycler";
-            description = `Once per round, allows you to discard a consumable special card to be given ${count} new random consumable${count === 1 ? "" : "s"} of the same rarity${used ? " (Inactive)" : ""}`;
+            description = `Allows you to recycle a consumed special card into ${count} other${count === 1 ? "" : "s"} of equal rarity once per round through discard${used ? " (Inactive)" : ""}`
             typeKey = "held_recycler";
             imgSrc = getSpecialCardInfo("recycler").imgSrc ?? imgSrc;
             isHeld = true;
