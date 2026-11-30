@@ -342,20 +342,27 @@ export function Game() {
         }
     }, [meInGame?.specialCards, selectedSpecialCardIndex]);
 
-    const spawnChipStream = (start: string, end: string, rawAmount: number) => {
+    const spawnChipStream = (start: string, end: string, rawAmount: number, returnFullDuration: boolean = false) => {
         const canvas = canvasRef.current;
         if (!canvas || rawAmount <= 0) return 0;
 
-        // string -> position lookup for relevant targets (pot + players)
+        // string -> position lookup for relevant targets (pot + players + special slots)
         const positionMap: Record<string, HTMLElement | null> = {
             'pot': potRef.current,
             ...Object.fromEntries(
                 Object.entries(seatRefs.current).map(([id, elem]) => [`player-${id}`, elem])
-            )
+            ),
+            ...Object.fromEntries(
+                Object.entries(specialSlotRefs.current).map(([slot, elem]) => [`special-slot-${slot}`, elem])
+            ),
         };
 
         const startElem = positionMap[start];
-        const endElem = positionMap[end];
+        const endElem = positionMap[end] ?? (
+            end.startsWith("special-slot-")
+                ? (document.querySelector(`[data-slot-attr="special-${end.slice("special-slot-".length)}"]`) as HTMLElement | null)
+                : null
+        );
 
         if (!startElem || !endElem) return 0;
 
@@ -378,11 +385,15 @@ export function Game() {
         // full formula - uses chipdelay alongside the progress fraction (0-1) to determine exact starting time of chip
         const delayFormula = (frac: number) => { return frac * chipDelay * 70 };
         const now = performance.now();
+        let maxEndMs = 0;
 
         const addChips = (type: number, count: number) => {
             for (let i = 0; i < count; i++) {
                 const jitterX = (Math.random() - 0.5) * Math.min(chipDelay ** 1.5, 80);
                 const jitterY = (Math.random() - 0.5) * Math.min(chipDelay ** 1.5, 80);
+                const startOffset = delayFormula((i + 0.5) / count);
+                const duration = 450 + Math.random() * 150;
+                maxEndMs = Math.max(maxEndMs, startOffset + duration);
 
                 activeParticlesRef.current.push({
                     x: startX + jitterX,
@@ -392,8 +403,8 @@ export function Game() {
                     endX: endX + jitterX / 2,
                     endY: endY + jitterY / 2,
                     // 0.5 added to center particle spawn times
-                    startTime: now + delayFormula((i + 0.5) / count),
-                    duration: 450 + Math.random() * 150,
+                    startTime: now + startOffset,
+                    duration,
                     type
                 });
             }
@@ -407,10 +418,15 @@ export function Game() {
         const streamDurationMs = delayFormula(1) + 450;
         soundManager.playChipStreamSFX(totalChips, streamDurationMs);
 
-        return delayFormula(1);
+        return returnFullDuration ? maxEndMs : delayFormula(1);
     };
 
-    const spawnCircleChipStream = (playerId: number, rawAmount: number, direction: "in" | "out") => {
+    const spawnCircleChipStream = (
+        playerId: number,
+        rawAmount: number,
+        direction: "in" | "out",
+        returnFullDuration: boolean = false
+    ) => {
         const canvas = canvasRef.current;
         const seatElem = seatRefs.current[playerId];
         if (!canvas || !seatElem || rawAmount <= 0) return 0;
@@ -449,6 +465,8 @@ export function Game() {
         const baseRadius = (seatHalfDiag + Math.max(95, seatHalfDiag * 0.65)) * avgScale;
         const startAngleOffset = Math.random() * Math.PI * 2;
 
+        let maxEndMs = 0;
+
         for (let k = 0; k < totalChips; k++) {
             const angle = startAngleOffset + k * 2.39996323 + (Math.random() - 0.5) * 0.25;
             const radius = baseRadius + (Math.random() - 0.5) * 28 * avgScale;
@@ -460,6 +478,9 @@ export function Game() {
             const startY = direction === "in" ? outerY : innerY;
             const endX = direction === "in" ? innerX : outerX;
             const endY = direction === "in" ? innerY : outerY;
+            const startOffset = delayFormula((k + 0.5) / totalChips);
+            const duration = 390 + Math.random() * 130;
+            maxEndMs = Math.max(maxEndMs, startOffset + duration);
 
             activeParticlesRef.current.push({
                 x: startX,
@@ -468,8 +489,8 @@ export function Game() {
                 startY,
                 endX,
                 endY,
-                startTime: now + delayFormula((k + 0.5) / totalChips),
-                duration: 390 + Math.random() * 130,
+                startTime: now + startOffset,
+                duration,
                 type: chipTypes[k],
                 isCircle: true,
             });
@@ -478,7 +499,7 @@ export function Game() {
         const streamDurationMs = delayFormula(1) + 420;
         soundManager.playChipStreamSFX(totalChips, streamDurationMs);
 
-        return delayFormula(1);
+        return returnFullDuration ? maxEndMs : delayFormula(1);
     };
 
     const applyExternalChipDelta = (playerId: number, delta: number) => {
@@ -608,9 +629,21 @@ export function Game() {
                     applyExternalChipDelta(playerId, amount);
                 };
 
-                const animateExternalChipLoss = async (playerId: number, amount: number) => {
+                const animateExternalChipLoss = async (playerId: number, amount: number, targetSlot?: number) => {
                     if (amount <= 0) return;
-                    const delay = spawnCircleChipStream(playerId, amount, "out");
+                    const waitForArrival = targetSlot !== undefined;
+                    const currentMyId = myIdRef.current ?? myId;
+                    if (playerId === currentMyId && targetSlot !== undefined) {
+                        const slotElem = specialSlotRefs.current[targetSlot] ??
+                            (document.querySelector(`[data-slot-attr="special-${targetSlot}"]`) as HTMLElement | null);
+                        if (slotElem && seatRefs.current[playerId]) {
+                            const delay = spawnChipStream(`player-${playerId}`, `special-slot-${targetSlot}`, amount, waitForArrival);
+                            await wait(delay + timing.betChipAdded);
+                            applyExternalChipDelta(playerId, -amount);
+                            return;
+                        }
+                    }
+                    const delay = spawnCircleChipStream(playerId, amount, "out", waitForArrival);
                     await wait(delay + timing.betChipAdded);
                     applyExternalChipDelta(playerId, -amount);
                 };
@@ -762,7 +795,7 @@ export function Game() {
                     element.style.setProperty("--deal-x", `${dealX}px`);
                     element.style.setProperty("--deal-y", `${dealY}px`);
 
-                    element.classList.remove(styles.animatingDeal, styles.animatingDealFlipped, styles.animatingDissolve, styles.animatingFlip);
+                    element.classList.remove(styles.animatingDeal, styles.animatingDealFlipped, styles.animatingDissolve, styles.animatingFlip, styles.animatingFlipToBack);
                     void element.offsetWidth;
                     element.classList.add(animClass);
 
@@ -773,7 +806,7 @@ export function Game() {
                     element.style.removeProperty("--deal-y");
                 };
 
-                const playSpecialCardUseAnimation = async (actorId: number, cardValue: string) => {
+                const playSpecialCardUseAnimation = async (actorId: number, cardValue: string, slotIndex?: number) => {
                     const feltElem = document.querySelector(`.${styles.pokerFelt}`);
                     if (!feltElem) return;
                     const feltRect = feltElem.getBoundingClientRect();
@@ -789,7 +822,9 @@ export function Game() {
 
                     let slotElem: HTMLElement | null = null;
                     let slotCardInnerElem: HTMLElement | null = null;
-                    let playedSlotIndex = isSelf ? (lastPlayedSpecialSlotIndexRef.current ?? selectedSpecialCardIndex) : null;
+                    let playedSlotIndex = isSelf
+                        ? (slotIndex ?? lastPlayedSpecialSlotIndexRef.current ?? selectedSpecialCardIndex)
+                        : null;
                     if (isSelf) lastPlayedSpecialSlotIndexRef.current = null;
 
                     if (isSelf && (playedSlotIndex === null || playedSlotIndex === undefined || playedSlotIndex < 0)) {
@@ -891,9 +926,20 @@ export function Game() {
                             const newState: GameStateData = JSON.parse(JSON.stringify(gameStateRef.current));
                             const player = newState.players.find(p => p.id === actorId);
                             if (player) {
-                                const idx = player.specialCards.findIndex(
-                                    c => c && c.visibility === "visible" && c.value === cardValue
-                                );
+                                const playedSlotCard = (isSelf &&
+                                    playedSlotIndex !== null &&
+                                    playedSlotIndex !== undefined &&
+                                    playedSlotIndex >= 0 &&
+                                    playedSlotIndex < player.specialCards.length)
+                                    ? player.specialCards[playedSlotIndex]
+                                    : null;
+                                const idx = (playedSlotCard &&
+                                    playedSlotCard.visibility === "visible" &&
+                                    playedSlotCard.value === cardValue)
+                                    ? playedSlotIndex!
+                                    : player.specialCards.findIndex(
+                                        c => c && c.visibility === "visible" && c.value === cardValue
+                                    );
                                 if (idx !== -1) {
                                     player.specialCards.splice(idx, 1);
                                     gameStateRef.current = newState;
@@ -991,10 +1037,18 @@ export function Game() {
                             const actorId = event.actorId;
                             const cardValue = action.card;
                             if (actorId !== null && cardValue) {
-                                if (getSpecialCardInfo(cardValue).isHeld) {
+                                const currentMyId = myIdRef.current ?? myId;
+                                if (cardValue === "card_mimic") {
+                                    if (actorId === currentMyId) {
+                                        lastPlayedSpecialSlotIndexRef.current = null;
+                                    }
+                                } else if (getSpecialCardInfo(cardValue).isHeld) {
+                                    if (actorId === currentMyId) {
+                                        lastPlayedSpecialSlotIndexRef.current = null;
+                                    }
                                     soundManager.playSound("button_click");
                                 } else {
-                                    await playSpecialCardUseAnimation(actorId, cardValue);
+                                    await playSpecialCardUseAnimation(actorId, cardValue, action.slotIndex);
                                 }
                             }
                             return;
@@ -1005,6 +1059,16 @@ export function Game() {
                             const actorId = event.actorId;
                             const cardIndex = (action as any).cardIndex ?? (action as any).card_index ?? (action as any).index;
                             if (actorId !== null && cardIndex !== undefined) {
+                                const hasReplaceForSlot = remainingEvents.some(
+                                    ev =>
+                                        ev.action.type === "replaceSpecial" &&
+                                        ev.actorId === actorId &&
+                                        ev.action.index === cardIndex
+                                );
+                                if (hasReplaceForSlot) {
+                                    return;
+                                }
+
                                 const currentMyId = myIdRef.current ?? myId;
                                 const isSelf = actorId === currentMyId;
                                 const refKey = isSelf ? `special-${cardIndex}` : `special-seat-${actorId}`;
@@ -1114,6 +1178,75 @@ export function Game() {
                     }
                 };
 
+                const resolveHoleCardElement = (playerId: number, cardIndex: number): HTMLDivElement | null =>
+                    cardInnerRefs.current[`hole-${playerId}-${cardIndex}`] ??
+                    (holeSlotRefs.current[`${playerId}:${cardIndex}`]?.querySelector(`.${styles.cardInner}`) as HTMLDivElement | null) ??
+                    (document.querySelector(`[data-hole-slot="${playerId}:${cardIndex}"] .${styles.cardInner}`) as HTMLDivElement | null);
+
+                const animateSingleCardDoubleFlip = async ({
+                    target,
+                    currentCard,
+                    nextCard,
+                    setHiddenCard,
+                    setFinalCard,
+                    onBeforeHide,
+                    onCleanup,
+                }: {
+                    target: HTMLDivElement | null;
+                    currentCard: CardView | null | undefined;
+                    nextCard: CardView;
+                    setHiddenCard: (hiddenCard: CardView) => void;
+                    setFinalCard: () => void;
+                    onBeforeHide?: () => void;
+                    onCleanup?: () => void;
+                }) => {
+                    const wasVisible = currentCard?.visibility === "visible";
+                    const willBeVisible = nextCard.visibility === "visible";
+
+                    if (!wasVisible && !willBeVisible) {
+                        setFinalCard();
+                        await nextFrame();
+                        return;
+                    }
+
+                    try {
+                        if (target && wasVisible) {
+                            onBeforeHide?.();
+                            soundManager.playSound("card_draw");
+                            target.classList.remove(styles.animatingFlip, styles.animatingFlipToBack);
+                            void target.offsetWidth;
+                            target.classList.add(styles.animatingFlipToBack);
+                            await wait(timing.flip);
+                        }
+
+                        const hiddenCard: CardView = willBeVisible
+                            ? ({ ...nextCard, visibility: "hidden" } as CardView)
+                            : { visibility: "hidden" };
+                        setHiddenCard(hiddenCard);
+                        await nextFrame();
+                        await nextFrame();
+
+                        if (target) {
+                            target.classList.remove(styles.animatingFlipToBack);
+                            if (willBeVisible) {
+                                soundManager.playSound("card_draw");
+                                void target.offsetWidth;
+                                target.classList.add(styles.animatingFlip);
+                                await wait(timing.flip);
+                            }
+                        }
+
+                        setFinalCard();
+                        await nextFrame();
+
+                        if (target) {
+                            target.classList.remove(styles.animatingFlip, styles.animatingFlipToBack);
+                        }
+                    } finally {
+                        onCleanup?.();
+                    }
+                };
+
                 const animateStructuralEvent = async (
                     event: MoveEvent,
                     nextState: GameStateData,
@@ -1166,8 +1299,14 @@ export function Game() {
 
                                 const currentMyId = myIdRef.current ?? myId;
                                 const toSelf = event.actorId !== null && currentMyId !== null && event.actorId === currentMyId;
+                                const sourceSlot = event.action.type === "dealSpecial" ? event.action.sourceSlot : undefined;
+                                const sourceSlotElem =
+                                    isSpecial && toSelf && sourceSlot !== undefined
+                                        ? (specialSlotRefs.current[sourceSlot] ??
+                                            (document.querySelector(`[data-slot-attr="special-${sourceSlot}"]`) as HTMLElement | null))
+                                        : null;
                                 const source = isSpecial
-                                    ? specialDeckRef.current ?? deckRef.current
+                                    ? sourceSlotElem ?? specialDeckRef.current ?? deckRef.current
                                     : deckRef.current;
 
                                 // the special card deal animation varies depending on the target
@@ -1304,23 +1443,20 @@ export function Game() {
                             const nextCard = nextPlayer.holeCards[index];
                             if (!nextCard) return;
 
-                            const refKey = `hole-${event.actorId}-${index}`;
-                            const target = cardInnerRefs.current[refKey] ??
-                                (document.querySelector(`[data-hole-slot="${event.actorId}:${index}"] .${styles.cardInner}`) as HTMLDivElement | null);
-
-                            if (target) {
-                                soundManager.playSound("dissolve");
-                                await triggerInPlaceAnimation(target, target, styles.animatingDissolve, timing.dissolve);
-                            }
-
-                            player.holeCards[index] = nextCard;
-                            applyState(structuredClone(viewState));
-                            await nextFrame();
-
-                            if (target && nextCard.visibility === "visible") {
-                                soundManager.playSound("card_draw");
-                                await triggerInPlaceAnimation(target, target, styles.animatingFlip, timing.flip);
-                            }
+                            const target = resolveHoleCardElement(event.actorId, index);
+                            await animateSingleCardDoubleFlip({
+                                target,
+                                currentCard: player.holeCards[index],
+                                nextCard,
+                                setHiddenCard: (hiddenCard) => {
+                                    player.holeCards[index] = hiddenCard;
+                                    applyState(structuredClone(viewState));
+                                },
+                                setFinalCard: () => {
+                                    player.holeCards[index] = nextCard;
+                                    applyState(structuredClone(viewState));
+                                },
+                            });
                             return;
                         }
 
@@ -1335,18 +1471,157 @@ export function Game() {
                             const target = cardInnerRefs.current[`community-${index}`] ??
                                 (document.querySelector(`[data-community-slot="${index}"] .${styles.cardInner}`) as HTMLDivElement | null);
 
-                            if (target) {
-                                soundManager.playSound("dissolve");
-                                await triggerInPlaceAnimation(target, target, styles.animatingDissolve, timing.dissolve);
+                            await animateSingleCardDoubleFlip({
+                                target,
+                                currentCard: viewState.communityCards[index],
+                                nextCard,
+                                setHiddenCard: (hiddenCard) => {
+                                    viewState.communityCards[index] = hiddenCard;
+                                    applyState(structuredClone(viewState));
+                                },
+                                setFinalCard: () => {
+                                    viewState.communityCards[index] = nextCard;
+                                    applyState(structuredClone(viewState));
+                                },
+                            });
+                            return;
+                        }
+
+                        case "replaceSpecial": {
+                            if (event.actorId === null) return;
+                            const currentMyId = myIdRef.current ?? myId;
+                            if (event.actorId !== currentMyId) return;
+
+                            const viewState = cloneCurrentState();
+                            const player = viewState.players.find(c => c.id === event.actorId);
+                            const nextPlayer = nextState.players.find(c => c.id === event.actorId);
+                            const index = event.action.index;
+
+                            if (!player || !nextPlayer || index < 0 || index >= nextPlayer.specialCards.length) return;
+
+                            const nextCard = nextPlayer.specialCards[index];
+                            if (!nextCard) return;
+
+                            const target = await resolveTargetElement(
+                                `special-${index}`,
+                                `[data-slot-attr="special-${index}"] .${styles.cardInner}`
+                            );
+                            const slotWrapper = target?.closest(`.${styles.specialSlotWrapper}`) as HTMLElement | null;
+
+                            await animateSingleCardDoubleFlip({
+                                target,
+                                currentCard: player.specialCards[index],
+                                nextCard,
+                                onBeforeHide: () => {
+                                    if (slotWrapper) {
+                                        slotWrapper.style.pointerEvents = "none";
+                                        setHoveredSpecialIndex(prev => (prev === index ? null : prev));
+                                    }
+                                },
+                                setHiddenCard: (hiddenCard) => {
+                                    player.specialCards[index] = hiddenCard;
+                                    applyState(structuredClone(viewState));
+                                },
+                                setFinalCard: () => {
+                                    player.specialCards[index] = nextCard;
+                                    applyState(structuredClone(viewState));
+                                },
+                                onCleanup: () => {
+                                    if (slotWrapper) {
+                                        slotWrapper.style.pointerEvents = "";
+                                    }
+                                },
+                            });
+                            return;
+                        }
+
+                        case "swapHands": {
+                            if (event.actorId === null) return;
+                            const targetPlayerId = event.action.targetId;
+                            const viewState = cloneCurrentState();
+                            const actor = viewState.players.find(p => p.id === event.actorId);
+                            const targetPlayer = viewState.players.find(p => p.id === targetPlayerId);
+                            const nextActor = nextState.players.find(p => p.id === event.actorId);
+                            const nextTarget = nextState.players.find(p => p.id === targetPlayerId);
+
+                            if (!actor || !targetPlayer || !nextActor || !nextTarget) return;
+
+                            const touchedTargets = new Set<HTMLDivElement>();
+                            const hideTargets: HTMLDivElement[] = [];
+                            for (const p of [actor, targetPlayer]) {
+                                p.holeCards.forEach((c, idx) => {
+                                    if (c?.visibility === "visible") {
+                                        const el = resolveHoleCardElement(p.id, idx);
+                                        if (el) {
+                                            hideTargets.push(el);
+                                            touchedTargets.add(el);
+                                        }
+                                    }
+                                });
                             }
 
-                            viewState.communityCards[index] = nextCard;
-                            applyState(structuredClone(viewState));
-                            await nextFrame();
+                            try {
+                                if (hideTargets.length > 0) {
+                                    soundManager.playSound("card_draw");
+                                    for (const el of hideTargets) {
+                                        el.classList.remove(styles.animatingFlip, styles.animatingFlipToBack);
+                                        void el.offsetWidth;
+                                        el.classList.add(styles.animatingFlipToBack);
+                                    }
+                                    await wait(timing.flip);
+                                }
 
-                            if (target && nextCard.visibility === "visible") {
-                                soundManager.playSound("card_draw");
-                                await triggerInPlaceAnimation(target, target, styles.animatingFlip, timing.flip);
+                                const hideVisible = (cards: (CardView | null)[]): (CardView | null)[] =>
+                                    cards.map(c =>
+                                        c?.visibility === "visible"
+                                            ? ({ ...c, visibility: "hidden" } as CardView)
+                                            : c
+                                    );
+
+                                actor.holeCards = hideVisible(nextActor.holeCards);
+                                targetPlayer.holeCards = hideVisible(nextTarget.holeCards);
+                                applyState(structuredClone(viewState));
+                                await nextFrame();
+                                await nextFrame();
+
+                                for (const el of hideTargets) {
+                                    el.classList.remove(styles.animatingFlipToBack);
+                                }
+
+                                const revealTargets: HTMLDivElement[] = [];
+                                for (const [vp, np] of [
+                                    [actor, nextActor],
+                                    [targetPlayer, nextTarget],
+                                ] as const) {
+                                    np.holeCards.forEach((c, idx) => {
+                                        if (c?.visibility === "visible") {
+                                            const el = resolveHoleCardElement(vp.id, idx);
+                                            if (el) {
+                                                revealTargets.push(el);
+                                                touchedTargets.add(el);
+                                            }
+                                        }
+                                    });
+                                }
+
+                                if (revealTargets.length > 0) {
+                                    soundManager.playSound("card_draw");
+                                    for (const el of revealTargets) {
+                                        el.classList.remove(styles.animatingFlip, styles.animatingFlipToBack);
+                                        void el.offsetWidth;
+                                        el.classList.add(styles.animatingFlip);
+                                    }
+                                    await wait(timing.flip);
+                                }
+
+                                actor.holeCards = nextActor.holeCards;
+                                targetPlayer.holeCards = nextTarget.holeCards;
+                                applyState(structuredClone(viewState));
+                                await nextFrame();
+                            } finally {
+                                for (const el of touchedTargets) {
+                                    el.classList.remove(styles.animatingFlip, styles.animatingFlipToBack);
+                                }
                             }
                             return;
                         }
@@ -1395,7 +1670,7 @@ export function Game() {
 
                         case "loseChips":
                             if (event.actorId !== null && event.action.amount > 0) {
-                                await animateExternalChipLoss(event.actorId, event.action.amount);
+                                await animateExternalChipLoss(event.actorId, event.action.amount, event.action.targetSlot);
                             }
                             return;
 
@@ -1462,7 +1737,7 @@ export function Game() {
                         if (ev.action.type === "gainChips" && ev.actorId !== null) {
                             await animateExternalChipGain(ev.actorId, ev.action.amount);
                         } else if (ev.action.type === "loseChips" && ev.actorId !== null) {
-                            await animateExternalChipLoss(ev.actorId, ev.action.amount);
+                            await animateExternalChipLoss(ev.actorId, ev.action.amount, ev.action.targetSlot);
                         } else if (ev.action.type === "dealSpecial") {
                             await animateStructuralEvent(ev, nextState, false);
                         }
@@ -1673,11 +1948,14 @@ export function Game() {
         const handleError = (msg: string) => showToast(msg, "error");
         const handleWarning = (msg: string) => showToast(msg, "warning");
 
-        const handleTurnTimerStarted = (data: { turnPlayerId: number; duration: number; deadline: number }) => {
+        const handleTurnTimerStarted = (data: { turnPlayerId: number; duration: number; deadline: number; remainingMs?: number }) => {
+            const localRemainingMs = typeof data.remainingMs === "number"
+                ? Math.max(0, data.remainingMs)
+                : Math.max(0, data.deadline - Date.now());
             activeTurnPlayerIdRef.current = data.turnPlayerId;
-            turnDeadlineRef.current = data.deadline;
+            turnDeadlineRef.current = Date.now() + localRemainingMs;
             turnStartTimeRef.current = Date.now();
-            setTurnTimeRemaining(data.duration);
+            setTurnTimeRemaining(Math.max(0, Math.ceil(localRemainingMs / 1000)));
             setTurnStateTick(t => t + 1);
         };
 
@@ -1829,7 +2107,7 @@ export function Game() {
 
         lastPlayedSpecialSlotIndexRef.current = selectedSpecialCardIndex;
 
-        sendPlayerMove(`special ${selectedSpecialCardValue} ${targetId ?? "none"} ${cardIndex ?? "none"}`);
+        sendPlayerMove(`special ${selectedSpecialCardValue} ${targetId ?? "none"} ${cardIndex ?? "none"} ${selectedSpecialCardIndex ?? "none"}`);
 
         cancelSelectedSpecialCard();
     };
@@ -2421,7 +2699,8 @@ export function Game() {
                                                             gameState?.modifierVars?.gambleSuccessChance,
                                                             saplingPayout,
                                                             meInGame.vendingStock,
-                                                            gameState?.modifierVars?.lastPlayedConsumable
+                                                            gameState?.modifierVars?.lastPlayedConsumable,
+                                                            meInGame.recyclesRemaining
                                                         );
                                                         return (
                                                             <div
@@ -2495,7 +2774,8 @@ export function Game() {
                                     gameState?.modifierVars?.gambleSuccessChance,
                                     undefined,
                                     meInGame.vendingStock,
-                                    gameState?.modifierVars?.lastPlayedConsumable
+                                    gameState?.modifierVars?.lastPlayedConsumable,
+                                    meInGame.recyclesRemaining
                                 );
                                 const isSelectedHeld = Boolean(selectedInfo.isHeld);
                                 const isSelectedUsableHeld = Boolean(selectedInfo.isUsableHeld);
@@ -2514,6 +2794,10 @@ export function Game() {
                                     selectedSpecialCardValue === "card_mimic" &&
                                     !gameState?.modifierVars?.lastPlayedConsumable;
                                 const canUseSelectedSpecial = (!isSelectedHeld || isSelectedUsableHeld) && !vendingBlocked && !draftStarBlocked && !cardMimicBlocked;
+                                const canRecycleSelected =
+                                    !isSelectedHeld &&
+                                    (meInGame.recyclesRemaining ?? 0) > 0 &&
+                                    meInGame.specialCards.length <= (meInGame.specialCardLimit ?? config?.specialCardLimit ?? 0);
 
                                 return (
                                 <div className={styles.turnBar}>
@@ -2534,7 +2818,7 @@ export function Game() {
 
                                     <button type="button" className={styles.btnWrapper} disabled={isAnimating} onClick={discardSelectedSpecialCard}>
                                         <PixelBox innerClassName={`${styles.btnInner} ${styles.btnDanger}`} borderColour={boxBorderColour}>
-                                            Discard
+                                            {canRecycleSelected ? "Recycle" : "Discard"}
                                         </PixelBox>
                                     </button>
                                 </div>

@@ -172,7 +172,9 @@ pub(crate) enum Action {
     PlaySpecial { 
         card: SpecialCard, 
         target_id: Option<usize>, 
-        card_index: Option<usize> 
+        card_index: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        slot_index: Option<usize>,
     },
     DiscardSpecial { card_index: usize },
 }
@@ -186,7 +188,8 @@ impl fmt::Display for Action {
             Action::PlaySpecial { 
                 card, 
                 target_id, 
-                card_index 
+                card_index,
+                ..
             } => return write!(f, "SPECIAL {} {} {}", card, target_id.unwrap_or(0), card_index.unwrap_or(0)),
             Action::DiscardSpecial { card_index } => return write!(f, "DISCARD {}", card_index),
         };
@@ -216,8 +219,9 @@ impl Action {
                 let card = SpecialCard::from_str(card_name)?;
                 let target_id = action_args.get(2).and_then(|s| s.parse::<usize>().ok());
                 let card_index = action_args.get(3).and_then(|s| s.parse::<usize>().ok());
+                let slot_index = action_args.get(4).and_then(|s| s.parse::<usize>().ok());
                 
-                Some(Action::PlaySpecial { card, target_id, card_index })
+                Some(Action::PlaySpecial { card, target_id, card_index, slot_index })
             },
             "discardspecial" => {
                 let index = action_args.get(1).and_then(|s| s.parse::<usize>().ok())?;
@@ -423,11 +427,17 @@ pub(crate) enum MoveAction {
     },
     DealHole { count: usize },
     DealCommunity { count: usize },
-    DealSpecial { count: usize },
+    DealSpecial {
+        count: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source_slot: Option<usize>,
+    },
     RemoveHole { index: usize },
     RemoveCommunity { index: usize },
     ReplaceHole { index: usize },
     ReplaceCommunity { index: usize },
+    ReplaceSpecial { index: usize },
+    SwapHands { target_id: usize },
     RevealCard { target_id: usize, card_index: usize },
     GainChips {
         amount: i32,
@@ -436,6 +446,8 @@ pub(crate) enum MoveAction {
     },
     LoseChips {
         amount: i32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        target_slot: Option<usize>,
     },
     SwapBot,
     SwapHuman,
@@ -1002,13 +1014,16 @@ impl Game {
                     p.turn_ended = true;
                 }
             }
-            Action::PlaySpecial { card, target_id, card_index } => {
+            Action::PlaySpecial { card, target_id, card_index, slot_index } => {
                 if self.special.specials_blocked() {
                     return Err(GameError::SpecialCardsBlocked);
                 }
 
                 // special card usage should be visible before its effects
-                card.use_card(player_id, target_id, card_index, self, &mut action_events)?;
+                let used_slot = card.use_card(player_id, target_id, card_index, slot_index, self, &mut action_events)?;
+                if let Action::PlaySpecial { slot_index: ref mut logged_slot, .. } = logged_action {
+                    *logged_slot = Some(used_slot);
+                }
             },
             Action::DiscardSpecial { card_index } => {
                 if card_index >= self.players[player_index].special_cards.len() {
@@ -1027,11 +1042,16 @@ impl Game {
                     }
                 }
                 self.players[player_index].special_cards.remove(card_index);
-                card.discard_card(player_id, self, &mut action_events)?;
+                card.discard_card(player_id, card_index, self, &mut action_events)?;
             }
         }
 
-        let is_private_action = matches!(&logged_action, Action::PlaySpecial { card, .. } if card.is_held());
+        let is_private_action = matches!(
+            &logged_action,
+            Action::PlaySpecial { card, .. } if card.is_held() || *card == SpecialCard::CardMimic
+        ) || action_events
+            .iter()
+            .any(|e| matches!(e.action, MoveAction::ReplaceSpecial { .. }));
         events.push(MoveEvent { 
             actor_id: Some(player_id), 
             action: MoveAction::Action {
@@ -1598,6 +1618,22 @@ impl Game {
             && player.special_cards.len() < self.player_special_card_limit(player_index)
     }
 
+    pub(crate) fn player_recycles_remaining(&self, player_idx: usize) -> usize {
+        let player = &self.players[player_idx];
+        let recycler_count = player
+            .special_cards
+            .iter()
+            .filter(|&&c| c == SpecialCard::Recycler)
+            .count();
+        let used = self
+            .special
+            .recycler_uses_this_hand
+            .get(&player.id)
+            .copied()
+            .unwrap_or(0);
+        recycler_count.saturating_sub(used)
+    }
+
     pub(crate) fn player_has_usable_specials(&self, player: &Player) -> bool {
         if self.special.specials_blocked() {
             return false;
@@ -1834,7 +1870,10 @@ impl Game {
                 special::on_event(GameEvent::SpecialReceived { player_id, card }, self, events);
                 events.push(MoveEvent {
                     actor_id: Some(player_id),
-                    action: MoveAction::DealSpecial { count: 1 },
+                    action: MoveAction::DealSpecial {
+                        count: 1,
+                        source_slot: None,
+                    },
                     private: false,
                 });
             } else {
@@ -2110,7 +2149,10 @@ impl Game {
 
             events.push(MoveEvent { 
                 actor_id: Some(p_id), 
-                action: MoveAction::DealSpecial { count: drawn_count }, 
+                action: MoveAction::DealSpecial {
+                    count: drawn_count,
+                    source_slot: None,
+                }, 
                 private: false 
             });
         }
@@ -2204,7 +2246,10 @@ impl Game {
                 }
                 events.push(MoveEvent {
                     actor_id: Some(player_id),
-                    action: MoveAction::DealSpecial { count },
+                    action: MoveAction::DealSpecial {
+                        count,
+                        source_slot: None,
+                    },
                     private: false,
                 });
 
@@ -2224,7 +2269,10 @@ impl Game {
                 self.players[idx].special_cards.extend(cards.iter().copied());
                 events.push(MoveEvent {
                     actor_id: Some(player_id),
-                    action: MoveAction::DealSpecial { count: dealt_count },
+                    action: MoveAction::DealSpecial {
+                        count: dealt_count,
+                        source_slot: None,
+                    },
                     private: false,
                 });
 

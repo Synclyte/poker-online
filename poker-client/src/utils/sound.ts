@@ -25,6 +25,9 @@ export type SoundEffect =
 
 class SoundManager {
     private audioContext: AudioContext | null = null;
+    private countdownArrayBufferPromise: Promise<ArrayBuffer | null> | null = null;
+    private countdownAudioBuffer: AudioBuffer | null = null;
+    private countdownDecodeInFlight: boolean = false;
     private soundPool: Map<string, HTMLAudioElement[]> = new Map();
     private audioSources: Map<string, string> = new Map();
     private soundVolumeMultipliers: Map<string, number> = new Map([
@@ -66,6 +69,11 @@ class SoundManager {
                 countdownAudio.preload = "auto";
                 this.soundPool.set("countdown", [countdownAudio]);
             } catch { }
+            if (typeof fetch === "function") {
+                this.countdownArrayBufferPromise = fetch(countdownSfx)
+                    .then(res => (res.ok ? res.arrayBuffer() : null))
+                    .catch(() => null);
+            }
         }
 
         if (typeof window !== "undefined" && window.localStorage) {
@@ -94,7 +102,28 @@ class SoundManager {
         if (this.audioContext && this.audioContext.state === "suspended") {
             this.audioContext.resume().catch(() => { });
         }
+        this.ensureCountdownBufferDecoded();
         return this.audioContext;
+    }
+
+    private ensureCountdownBufferDecoded() {
+        const ctx = this.audioContext;
+        if (!ctx || this.countdownAudioBuffer || this.countdownDecodeInFlight || !this.countdownArrayBufferPromise) {
+            return;
+        }
+        this.countdownDecodeInFlight = true;
+        this.countdownArrayBufferPromise
+            .then(async buf => {
+                if (!buf || !this.audioContext) return;
+                try {
+                    const copy = buf.slice(0);
+                    this.countdownAudioBuffer = await this.audioContext.decodeAudioData(copy);
+                } catch { }
+            })
+            .catch(() => { })
+            .finally(() => {
+                this.countdownDecodeInFlight = false;
+            });
     }
 
     public setSoundVolumeMultiplier(sound: string, multiplier: number) {
@@ -207,7 +236,15 @@ class SoundManager {
         if ((window as unknown as { _soundListenersInit?: boolean })._soundListenersInit) return;
         (window as unknown as { _soundListenersInit?: boolean })._soundListenersInit = true;
 
+        const primeCountdown = () => {
+            this.getAudioContext();
+        };
+
+        document.addEventListener("pointerdown", primeCountdown, { capture: true, passive: true });
+        document.addEventListener("keydown", primeCountdown, { capture: true, passive: true });
+
         document.addEventListener("click", (e) => {
+            this.getAudioContext();
             const target = e.target as HTMLElement | null;
             const btn = target?.closest("button, .btnWrapper, [role='button'], input[type='submit'], input[type='button']");
             if (btn && !btn.hasAttribute("data-no-sound") && !btn.closest("[data-no-sound='true']") && !btn.hasAttribute("data-no-click-sound") && !btn.closest("[data-no-click-sound='true']")) {
@@ -286,8 +323,25 @@ class SoundManager {
         }
     }
 
-    public playCountdownTick(step: number) {
+    public playCountdownTick(_step: number) {
         if (this.isMuted || this.volume <= 0) return;
+
+        const multiplier = this.soundVolumeMultipliers.get("countdown") ?? 0.5;
+        const vol = Math.min(1, Math.max(0, this.volume * multiplier));
+
+        const ctx = this.getAudioContext();
+        if (ctx && this.countdownAudioBuffer) {
+            try {
+                const source = ctx.createBufferSource();
+                source.buffer = this.countdownAudioBuffer;
+                const gainNode = ctx.createGain();
+                gainNode.gain.setValueAtTime(vol, ctx.currentTime);
+                source.connect(gainNode);
+                gainNode.connect(ctx.destination);
+                source.start(ctx.currentTime);
+                return;
+            } catch { }
+        }
 
         const src = this.audioSources.get("countdown");
         if (!src) return;
@@ -308,8 +362,7 @@ class SoundManager {
                 }
             }
 
-            const multiplier = this.soundVolumeMultipliers.get("countdown") ?? 0.5;
-            audio.volume = Math.min(1, Math.max(0, this.volume * multiplier));
+            audio.volume = vol;
             audio.currentTime = 0;
             audio.play().catch(() => {});
         } catch {}

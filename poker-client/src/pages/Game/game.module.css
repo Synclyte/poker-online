@@ -247,16 +247,16 @@
     transform: rotateY(180deg);
 }
 
-.cardFlipped:not(.animatingFlip) {
+.cardFlipped:not(.animatingFlip):not(.animatingFlipToBack) {
     transform: none;
     transform-style: flat;
 }
 
-.cardFlipped:not(.animatingFlip) .cardFront {
+.cardFlipped:not(.animatingFlip):not(.animatingFlipToBack) .cardFront {
     transform: none;
 }
 
-.cardFlipped:not(.animatingFlip) .cardBackFace {
+.cardFlipped:not(.animatingFlip):not(.animatingFlipToBack) .cardBackFace {
     display: none;
 }
 
@@ -979,6 +979,16 @@
     }
 }
 
+@keyframes cardFlipToBack {
+    0% {
+        transform: rotateY(180deg);
+    }
+
+    100% {
+        transform: rotateY(0deg);
+    }
+}
+
 .animatingDeal {
     animation: cardDealInPlace calc(var(--anim-deal-ms) * 1ms) cubic-bezier(0.25, 1, 0.5, 1) forwards;
     z-index: 9999 !important;
@@ -987,6 +997,12 @@
 
 .animatingFlip {
     animation: cardFlipInPlace calc(var(--anim-flip-ms) * 1ms) cubic-bezier(0.4, 0.2, 0.2, 1) forwards;
+    z-index: 9999 !important;
+    will-change: transform;
+}
+
+.animatingFlipToBack {
+    animation: cardFlipToBack calc(var(--anim-flip-ms) * 1ms) cubic-bezier(0.4, 0.2, 0.2, 1) forwards;
     z-index: 9999 !important;
     will-change: transform;
 }

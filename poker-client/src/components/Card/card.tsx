@@ -401,7 +401,7 @@ export const specialCardInfo: Record<string, SpecialCardInfo> = {
     },
     photocopier: {
         label: "Photocopier",
-        description: "Attempts to copy a random owned consumable special card every hand. Success chance varies with target card rarity",
+        description: "At the start of each hand, attempts to copy a random owned consumable special card. Success rate decreases with rarity",
         target: "none",
         rarity: "legendary",
         imgSrc: "/src/assets/special/special_photocopier.png",
@@ -449,7 +449,7 @@ export const specialCardInfo: Record<string, SpecialCardInfo> = {
     },
     recycler: {
         label: "Recycler",
-        description: "Allows you to recycle a consumed special card into another of equal rarity once per round by discard",
+        description: "Allows you to recycle a consumable special card into another of equal rarity once per hand by discarding (+1 recycle per copy)",
         target: "none",
         rarity: "legendary",
         imgSrc: "/src/assets/special/special_recycler.png",
@@ -518,7 +518,8 @@ export function getSpecialCardInfo(
     gambleSuccessChance?: number,
     saplingPayout?: number,
     vendingStock?: number,
-    lastPlayedConsumable?: string | null
+    lastPlayedConsumable?: string | null,
+    recyclesRemaining?: number
 ): SpecialCardInfo {
     if (!cardStr) {
         return { label: "Special", description: "No description", target: "none", rarity: "common" };
@@ -596,6 +597,12 @@ export function getSpecialCardInfo(
             description: copiedLabel
                 ? `Gain a copy of the last special card played (${copiedLabel})`
                 : "Gain a copy of the last special card played",
+        };
+    } else if (cardStr === "recycler") {
+        const remainingText = recyclesRemaining !== undefined ? ` (${recyclesRemaining} remaining)` : "";
+        finalInfo = {
+            ...finalInfo,
+            description: `Allows you to recycle a consumable special card into another of equal rarity once per hand by discarding ${remainingText}`,
         };
     } else if (cardStr === "ante_up") {
         // const uses = Math.max(0, Math.round((-1 + Math.sqrt(1 + 16 * Math.max(0, aMult - 1))) / 2));
@@ -676,8 +683,8 @@ export function parseModifier(
     potMult?: number,
     context?: ModifierParseContext
 ): ActiveModifierInfo {
-    let name = "Active Modifier";
-    let description = "An active game modifier.";
+    let name = "Undefined Modifier";
+    let description = "No description";
     let duration = "Active";
     let typeKey = "unknown";
     let isHeld = false;
@@ -803,13 +810,6 @@ export function parseModifier(
             typeKey = "held_cowboy_hat";
             imgSrc = getSpecialCardInfo("cowboy_hat").imgSrc ?? imgSrc;
             isHeld = true;
-        } else if ("held_photocopier" in mod.effect) {
-            const count = mod.effect.held_photocopier?.count ?? 1;
-            name = count > 1 ? `Photocopier (x${count})` : "Photocopier";
-            description = `Attempts to copy ${count} random consumable special card${count != 1 ? "s" : ""} at the start of each hand. Success rate decreases the rarer the target card`
-            typeKey = "held_photocopier";
-            imgSrc = getSpecialCardInfo("photocopier").imgSrc ?? imgSrc;
-            isHeld = true;
         } else if ("held_five_leaf_clover" in mod.effect) {
             const pct = mod.effect.held_five_leaf_clover?.bonus_percent ?? 25;
             name = `5 Leaf Clover (+${pct}%)`;
@@ -871,15 +871,6 @@ export function parseModifier(
             description = `Increases your luck by ${pct}%`;
             typeKey = "electromagnet_boost";
             imgSrc = getAssetUrl("/src/assets/special/special_electromagnet_active.png");
-            isHeld = true;
-        } else if ("held_recycler" in mod.effect) {
-            const data = mod.effect.held_recycler;
-            const count = data?.cards_per_discard ?? 1;
-            const used = Boolean(data?.used_this_hand);
-            name = used ? "Recycler (Used)" : "Recycler";
-            description = `Allows you to recycle a consumed special card into ${count} other${count === 1 ? "" : "s"} of equal rarity once per round through discard${used ? " (Inactive)" : ""}`
-            typeKey = "held_recycler";
-            imgSrc = getSpecialCardInfo("recycler").imgSrc ?? imgSrc;
             isHeld = true;
         } else if ("invalidate_hand" in mod.effect) {
             const rawHand = mod.effect.invalidate_hand ?? "none";

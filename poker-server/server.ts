@@ -467,6 +467,7 @@ function startTurnCountdown(roomId: string, game: GameAPI, turnSeq: number) {
     io.to(roomId).emit("turnTimerStarted", {
         turnPlayerId: timer.turnPlayerId,
         duration: Math.round(timer.limit / 1000),
+        remainingMs: timer.limit,
         deadline,
     });
 }
@@ -1300,9 +1301,11 @@ io.on("connection", (socket: Socket) => {
 
                 const timer = roomTurnTimers.get(session.roomId);
                 if (timer && timer.status === "running" && timer.deadline && timer.deadline > Date.now()) {
+                    const remainingMs = Math.max(0, timer.deadline - Date.now());
                     socket.emit("turnTimerStarted", {
                         turnPlayerId: timer.turnPlayerId,
-                        duration: Math.max(0, Math.ceil((timer.deadline - Date.now()) / 1000)),
+                        duration: Math.max(0, Math.ceil(remainingMs / 1000)),
+                        remainingMs,
                         deadline: timer.deadline,
                     });
                 }

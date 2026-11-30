@@ -50,6 +50,7 @@ pub(crate) struct PlayerState {
     pub special_card_limit: usize,
     pub sapling_payouts: Vec<i32>,
     pub vending_stock: usize,
+    pub recycles_remaining: usize,
     pub hand_type: String,
 }
 
@@ -634,10 +635,14 @@ pub(crate) fn view_game_state(game: &Game, viewer_id: usize) -> GameState {
             String::new()
         };
 
-        let (sapling_payouts, vending_stock) = if p.id == viewer_id {
-            (game.player_sapling_payouts(i), p.vending_stock)
+        let (sapling_payouts, vending_stock, recycles_remaining) = if p.id == viewer_id {
+            (
+                game.player_sapling_payouts(i),
+                p.vending_stock,
+                game.player_recycles_remaining(i),
+            )
         } else {
-            (Vec::new(), 0)
+            (Vec::new(), 0, 0)
         };
 
         PlayerState {
@@ -654,6 +659,7 @@ pub(crate) fn view_game_state(game: &Game, viewer_id: usize) -> GameState {
             special_card_limit: game.player_special_card_limit(i),
             sapling_payouts,
             vending_stock,
+            recycles_remaining,
             hand_type: hand_type_str,
         }
     }).collect();

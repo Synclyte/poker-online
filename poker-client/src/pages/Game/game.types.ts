@@ -14,6 +14,7 @@ export type PlayerAction =
         card: string;
         targetId?: number;
         cardIndex?: number;
+        slotIndex?: number;
     }
     | {
         type: "discardSpecial";
@@ -26,18 +27,20 @@ export type MoveAction =
     | { type: "removeHole"; index: number }
     | { type: "dealCommunity"; count: number }
     | { type: "removeCommunity"; index: number }
-    | { type: "dealSpecial"; count: number }
+    | { type: "dealSpecial"; count: number; sourceSlot?: number }
     | {
         type: "revealCard";
         targetId: number;
         cardIndex: number;
     }
     | { type: "gainChips"; amount: number; afterShowdown?: boolean }
-    | { type: "loseChips"; amount: number }
+    | { type: "loseChips"; amount: number; targetSlot?: number }
     | { type: "swapBot" }
     | { type: "swapHuman" }
     | { type: "replaceCommunity"; index: number }
     | { type: "replaceHole"; index: number }
+    | { type: "replaceSpecial"; index: number }
+    | { type: "swapHands"; targetId: number }
     | { type: "draftSkippedFull" }
     | { type: "handSwapFailed" };
 
@@ -74,6 +77,7 @@ export interface PlayerState {
     specialCardLimit?: number;
     saplingPayouts?: number[];
     vendingStock?: number;
+    recyclesRemaining?: number;
     handType: string;
 }
 
