@@ -3,6 +3,11 @@ use wasm_bindgen::prelude::*;
 use crate::{api, Game, GameError, PlayerType};
 
 #[wasm_bindgen]
+pub fn get_special_card_catalog() -> String {
+    api::special_card_catalog_json()
+}
+
+#[wasm_bindgen]
 pub struct GameAPI {
     game: Game,
 }

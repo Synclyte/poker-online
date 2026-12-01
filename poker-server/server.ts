@@ -11,6 +11,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 let GameAPI: any;
+let getSpecialCardCatalog: (() => string) | undefined;
+let specialCardCatalog: unknown[] = [];
 let absolutePkgPath = '';
 
 try {
@@ -24,6 +26,13 @@ try {
 
     const pkgModule = require(absolutePkgPath);
     GameAPI = pkgModule.GameAPI;
+    getSpecialCardCatalog = pkgModule.get_special_card_catalog;
+    if (typeof getSpecialCardCatalog === "function") {
+        const parsedCatalog = JSON.parse(getSpecialCardCatalog());
+        if (Array.isArray(parsedCatalog)) {
+            specialCardCatalog = parsedCatalog;
+        }
+    }
 } catch (err) { }
 
 type GameAPI = any;
@@ -89,6 +98,28 @@ interface Player {
     isHost: boolean;
     isBot: boolean;
     botType?: string;
+}
+
+type PlayerAction =
+    | { type: "raise"; amount: number }
+    | { type: "fold" }
+    | { type: "call" }
+    | { type: "timeout" }
+    | {
+        type: "playSpecial";
+        card: string;
+        targetId?: number;
+        cardIndex?: number;
+        slotIndex?: number;
+    }
+    | {
+        type: "discardSpecial";
+        cardIndex: number;
+    };
+
+function isValidPlayerActionPayload(data: unknown): data is PlayerAction {
+    return typeof data === "object" && data !== null && !Array.isArray(data)
+        && typeof (data as { type?: unknown }).type === "string";
 }
 
 interface MoveEvent {
@@ -360,6 +391,7 @@ function startDraftCountdown(roomId: string, game: GameAPI) {
 
     io.to(roomId).emit("draftTimerStarted", {
         duration: Math.round(timer.limit / 1000),
+        remainingMs: timer.limit,
         deadline,
     });
 }
@@ -485,7 +517,7 @@ function executeTurnTimeout(roomId: string, game: GameAPI, turnSeq: number) {
             return;
         }
 
-        let response = JSON.parse(game.player_move(timer.turnPlayerId, "timeout"));
+        let response = JSON.parse(game.player_move(timer.turnPlayerId, JSON.stringify({ type: "timeout" })));
 
         if (isError(response)) {
             io.to(roomId).emit(
@@ -842,6 +874,12 @@ function getCompleteConfig(config: any): GameConfig | undefined {
 }
 
 io.on("connection", (socket: Socket) => {
+    socket.emit("specialCardCatalog", specialCardCatalog);
+
+    socket.on("getSpecialCardCatalog", () => {
+        socket.emit("specialCardCatalog", specialCardCatalog);
+    });
+
     socket.on("disconnect", () => {
         withGameContext(socket, false, (room, session, sessionToken) => {
             adjustConnections(room, -1);
@@ -1282,6 +1320,7 @@ io.on("connection", (socket: Socket) => {
 
     socket.on("requestGameState", () => {
         withGameContext(socket, false, (room, session) => {
+            socket.emit("specialCardCatalog", specialCardCatalog);
             socket.emit("clientInfo", { playerId: session.playerId });
 
             socket.emit("lobbyUpdate", {
@@ -1312,8 +1351,10 @@ io.on("connection", (socket: Socket) => {
 
                 const draftTimer = roomDraftTimers.get(session.roomId);
                 if (draftTimer && draftTimer.status === "running" && draftTimer.deadline && draftTimer.deadline > Date.now()) {
+                    const remainingMs = Math.max(0, draftTimer.deadline - Date.now());
                     socket.emit("draftTimerStarted", {
-                        duration: Math.max(0, Math.ceil((draftTimer.deadline - Date.now()) / 1000)),
+                        duration: Math.max(0, Math.ceil(remainingMs / 1000)),
+                        remainingMs,
                         deadline: draftTimer.deadline,
                     });
                 }
@@ -1430,12 +1471,16 @@ io.on("connection", (socket: Socket) => {
         });
     });
 
-    socket.on("playerMove", (moveData: string) => {
+    socket.on("playerMove", (moveData: unknown) => {
+        if (!isValidPlayerActionPayload(moveData)) {
+            socket.emit("error", "Invalid move");
+            return;
+        }
         withGameContext(socket, false, (room, session) => {
             try {
                 const moveResult = JSON.parse(room.game.player_move(
                     session.playerId,
-                    moveData
+                    JSON.stringify(moveData)
                 )) as MoveResult | ErrorResponse;
 
                 if (isError(moveResult)) return socket.emit(moveResult.responseType, moveResult.message);

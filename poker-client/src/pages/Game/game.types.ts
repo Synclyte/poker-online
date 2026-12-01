@@ -1,8 +1,67 @@
 import React from 'react';
 
+export type SpecialCardRarity = "common" | "uncommon" | "rare" | "legendary";
+
+export type SpecialCardTarget =
+    | "none"
+    | "selfCard"
+    | "communityCard"
+    | "selfOrCommunityCard"
+    | "opponentCard"
+    | "opponentPlayer";
+
+export type PlayAnimation = "center" | "click" | "none";
+
+export type RoundName =
+    | "room"
+    | "preround"
+    | "preflop"
+    | "flop"
+    | "turn"
+    | "river"
+    | "winnerdraft"
+    | "showdown"
+    | "gameover";
+
+export interface SpecialCardMetadata {
+    id: string;
+    label: string;
+    description: string;
+    rarity: SpecialCardRarity;
+    target: SpecialCardTarget;
+    isHeld: boolean;
+    isUsableHeld: boolean;
+    playAnimation: PlayAnimation;
+}
+
+export interface WinnerDraftOption {
+    id: string;
+    description?: string;
+}
+
+export interface WireActiveModifierView {
+    id: string;
+    name: string;
+    description: string;
+    duration: string;
+    icon: string;
+    isHeld: boolean;
+    clearsOnHandEnd: boolean;
+}
+
+export interface ViewerTurnActions {
+    canRaise: boolean;
+    callCost: number;
+    minRaise: number;
+    maxRaise: number;
+    effectiveMinRaise: number;
+    specialCardsUsable: boolean[];
+    specialCardsRecyclable: boolean[];
+}
+
 export type CardView =
     | { visibility: "hidden" }
-    | { visibility: "visible"; value: string };
+    | { visibility: "visible"; value: string; description?: string };
 
 export type PlayerAction =
     | { type: "raise"; amount: number }
@@ -24,7 +83,6 @@ export type PlayerAction =
 export type MoveAction =
     | { type: "action"; action: PlayerAction; betDelta?: number; roundBet?: number; totalBet?: number }
     | { type: "dealHole"; count: number }
-    | { type: "removeHole"; index: number }
     | { type: "dealCommunity"; count: number }
     | { type: "removeCommunity"; index: number }
     | { type: "dealSpecial"; count: number; sourceSlot?: number }
@@ -75,14 +133,12 @@ export interface PlayerState {
     holeCards: (CardView | null)[];
     specialCards: (CardView | null)[];
     specialCardLimit?: number;
-    saplingPayouts?: number[];
-    vendingStock?: number;
-    recyclesRemaining?: number;
     handType: string;
+    turnActions?: ViewerTurnActions;
 }
 
 export interface GameStateData {
-    roundName: string;
+    roundName: RoundName;
     communityCards: CardView[];
     pots: number[];
     roundBetSum: number;
@@ -91,16 +147,10 @@ export interface GameStateData {
     deckCards: number;
     winningHandType: string;
     players: PlayerState[];
-    modifiers: unknown[];
-    modifierVars: {
-        potMult: number;
-        anteMult: number;
-        gambleSuccessChance?: number;
-        lastPlayedConsumable?: string | null;
-    };
+    modifiers: WireActiveModifierView[];
     gamesPlayed?: number;
     maxBet?: number | null;
-    winnerDraftOptions?: string[] | null;
+    winnerDraftOptions?: WinnerDraftOption[] | null;
     winnerDraftPendingPlayers?: number[];
 }
 
@@ -134,17 +184,15 @@ export interface ChipImageInfo {
     size: number;
 }
 
-export type SpecialCardRarity = "common" | "uncommon" | "rare" | "legendary";
-
 export interface SpecialCardInfo {
     label: string;
     description: string;
-    target: "none" | "selfCard" | "selfOrCommunityCard" | "other" | "otherCard" | "communityCard";
+    target: SpecialCardTarget;
     rarity: SpecialCardRarity;
     imgSrc?: string;
-    requiresTargetIndex?: boolean;
-    isHeld?: boolean;
-    isUsableHeld?: boolean;
+    isHeld: boolean;
+    isUsableHeld: boolean;
+    playAnimation: PlayAnimation;
 }
 
 export interface ActiveModifierInfo {

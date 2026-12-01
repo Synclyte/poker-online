@@ -28,6 +28,8 @@ class SoundManager {
     private countdownArrayBufferPromise: Promise<ArrayBuffer | null> | null = null;
     private countdownAudioBuffer: AudioBuffer | null = null;
     private countdownDecodeInFlight: boolean = false;
+    private chipNoiseBuffers: AudioBuffer[] = [];
+    private chipNoiseSampleRate: number | null = null;
     private soundPool: Map<string, HTMLAudioElement[]> = new Map();
     private audioSources: Map<string, string> = new Map();
     private soundVolumeMultipliers: Map<string, number> = new Map([
@@ -190,17 +192,24 @@ class SoundManager {
             const now = ctx.currentTime;
             const chipMult = this.soundVolumeMultipliers.get("chips") ?? 1.0;
 
-            const poolSize = Math.min(numClacks, 6);
+            const poolSize = 6;
             const bufferSize = Math.max(1, Math.floor(ctx.sampleRate * clackDuration));
-            const noiseBuffers: AudioBuffer[] = [];
-            for (let b = 0; b < poolSize; b++) {
-                const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-                const data = buffer.getChannelData(0);
-                for (let j = 0; j < bufferSize; j++) {
-                    data[j] = (Math.random() * 2 - 1) * Math.exp(-j / (bufferSize * 0.2));
+            if (
+                this.chipNoiseSampleRate !== ctx.sampleRate ||
+                this.chipNoiseBuffers.length === 0
+            ) {
+                this.chipNoiseBuffers = [];
+                for (let b = 0; b < poolSize; b++) {
+                    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+                    const data = buffer.getChannelData(0);
+                    for (let j = 0; j < bufferSize; j++) {
+                        data[j] = (Math.random() * 2 - 1) * Math.exp(-j / (bufferSize * 0.2));
+                    }
+                    this.chipNoiseBuffers.push(buffer);
                 }
-                noiseBuffers.push(buffer);
+                this.chipNoiseSampleRate = ctx.sampleRate;
             }
+            const noiseBuffers = this.chipNoiseBuffers;
 
             for (let i = 0; i < numClacks; i++) {
                 const time = now + i * intervalSec;

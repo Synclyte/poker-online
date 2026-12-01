@@ -14,10 +14,12 @@ import {
     MoveEvent,
     GameStateData,
     MoveResult,
+    PlayerAction,
     PlayerLobbyInfo,
     Particle,
     ChipImageInfo,
     ActiveModifierInfo,
+    WireActiveModifierView,
 } from './game.types';
 import {
     PlayingCard,
@@ -25,9 +27,15 @@ import {
     SpecialCardMeta,
     CardFaces,
     getSpecialCardInfo,
+    getSpecialCardImageUrl,
     buildSpecialCardInnerHTML,
-    parseModifier,
 } from '../../components/Card/card';
+
+const resolvePlayerPlaceholders = (text: string, players: PlayerLobbyInfo[]): string =>
+    text.replace(/\{\{player:(\d+)\}\}/g, (_match, rawId) => {
+        const id = Number(rawId);
+        return players.find(p => p.id === id)?.name || `Player ${id}`;
+    });
 import { EndGameModal } from '../../components/EndGameModal/endgamemodal';
 import { WinnerDraftModal } from '../../components/WinnerDraftModal/winnerdraftmodal';
 import { ActiveModifiers } from '../../components/ActiveModifiers/activemodifiers';
@@ -47,12 +55,12 @@ const timing = {
     betChipAdded: readCssVar("--anim-betchip-add-ms", 100),
     flip: readCssVar("--anim-flip-ms", 450),
     deal: readCssVar("--anim-deal-ms", 320),
-    dissolve: readCssVar("--anim-dissolve-ms", 400),
-    showdown: readCssVar("--anim-showdown-delay-ms", 520),
-    specialMove: readCssVar("--anim-special-move-ms", 550),
-    specialPause: readCssVar("--anim-special-pause-ms", 300),
-    specialRevealPause: readCssVar("--anim-special-reveal-pause-ms", 350),
-    check: readCssVar("--anim-check-ms", 400),
+    dissolve: readCssVar("--anim-dissolve-ms", 500),
+    showdown: readCssVar("--anim-showdown-delay-ms", 650),
+    specialMove: readCssVar("--anim-special-move-ms", 450),
+    specialPause: readCssVar("--anim-special-pause-ms", 200),
+    specialRevealPause: readCssVar("--anim-special-reveal-pause-ms", 450),
+    check: readCssVar("--anim-check-ms", 350),
     fold: readCssVar("--anim-fold-ms", 300),
 };
 
@@ -61,13 +69,19 @@ const boxBorderColour = computedStyles.getPropertyValue('--border-colour').trim(
 
 export function Game() {
     const { roomId } = useParams<{ roomId: string }>();
-    const { socket, isConnected } = useSocket();
+    const { socket, isConnected, catalogVersion } = useSocket();
+    void catalogVersion;
     const { showToast } = useToast();
     const navigate = useNavigate();
 
     const [isAnimating, setIsAnimating] = useState(false);
 
     const [config, setConfig] = useState<GameConfig | null>(null);
+    const configRef = useRef<GameConfig | null>(null);
+    useEffect(() => {
+        configRef.current = config;
+    }, [config]);
+
     const [myId, setMyId] = useState<number | null>(null);
     const myIdRef = useRef<number | null>(null);
 
@@ -80,12 +94,15 @@ export function Game() {
 
     const [selectedSpecialTarget, setSelectedSpecialTarget] = useState<number | null>(null);
     const [selectedSpecialCardIndex, setSelectedSpecialCardIndex] = useState<number | null>(null);
+    const selectedSpecialCardIndexRef = useRef<number | null>(null);
+    useEffect(() => {
+        selectedSpecialCardIndexRef.current = selectedSpecialCardIndex;
+    }, [selectedSpecialCardIndex]);
     const [selectedTargetCardIndex, setSelectedTargetCardIndex] = useState<number | null>(null);
     const [hoveredSpecialIndex, setHoveredSpecialIndex] = useState<number | null>(null);
 
     const [turnTimeRemaining, setTurnTimeRemaining] = useState<number | null>(null);
     const turnTimerIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-    const turnStartTimeRef = useRef<number | null>(null);
     const turnDeadlineRef = useRef<number | null>(null);
     const activeTurnPlayerIdRef = useRef<number | null>(null);
     const roundNameRef = useRef<string | null>(null);
@@ -107,6 +124,7 @@ export function Game() {
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const activeParticlesRef = useRef<Particle[]>([]);
     const animFrameRef = useRef<number | null>(null);
+    const startChipLoopRef = useRef<(() => void) | null>(null);
     const chipImage1 = useRef<HTMLImageElement | null>(null);
     const chipImage10 = useRef<HTMLImageElement | null>(null);
     const chipImage25 = useRef<HTMLImageElement | null>(null);
@@ -138,12 +156,13 @@ export function Game() {
     const isHost = meInLobby?.isHost || false;
 
     const cardInnerRefs = useRef<Record<string, HTMLDivElement | null>>({});
-    const communitySlotRefs = useRef<Record<number, HTMLDivElement | null>>({});
     const holeSlotRefs = useRef<Record<string, HTMLDivElement | null>>({});
     const specialSlotRefs = useRef<Record<number, HTMLDivElement | null>>({});
 
     const lastCountdownSecondRef = useRef<number | null>(null);
-    const leaveGameText = useRef<String>("Leave Game");
+    const [leaveGameText, setLeaveGameText] = useState<string>(() => (
+        typeof window !== "undefined" && window.innerWidth >= 600 ? "Leave Game" : "Quit"
+    ));
 
     const selectedSpecialCard = selectedSpecialCardIndex === null ? null
         : meInGame?.specialCards[selectedSpecialCardIndex] ?? null;
@@ -249,12 +268,13 @@ export function Game() {
     }, []);
 
     useEffect(() => {
-        if (screen.width >= 600) {
-            leaveGameText.current = "Leave Game";
-        } else {
-            leaveGameText.current = "Quit";
-        }
-    }, [screen.width]);
+        const updateLeaveText = () => {
+            setLeaveGameText(window.innerWidth >= 600 ? "Leave Game" : "Quit");
+        };
+        updateLeaveText();
+        window.addEventListener("resize", updateLeaveText);
+        return () => window.removeEventListener("resize", updateLeaveText);
+    }, []);
 
     // chip flying animation handler 
     useEffect(() => {
@@ -275,11 +295,11 @@ export function Game() {
         const render = (timestamp: number) => {
             ctx.clearRect(0, 0, canvas.width, canvas.height);
 
+            const particles = activeParticlesRef.current;
             const imgDict = chipImageDict.current;
-            if (imgDict) {
-                activeParticlesRef.current.sort((a, b) => b.type - a.type);
+            if (imgDict && particles.length > 0) {
+                particles.sort((a, b) => b.type - a.type);
 
-                const particles = activeParticlesRef.current;
                 for (let i = particles.length - 1; i >= 0; i--) {
                     const p = particles[i];
                     const elapsed = timestamp - p.startTime;
@@ -304,8 +324,7 @@ export function Game() {
                         }
                         const chipSize = chipImg.size * currentScale;
 
-                        ctx.save();
-                        if (chipImg.ref.current) {
+                        if (chipSize > 0.5 && chipImg.ref.current) {
                             ctx.drawImage(
                                 chipImg.ref.current,
                                 currentX - chipSize / 2,
@@ -314,7 +333,6 @@ export function Game() {
                                 chipSize
                             );
                         }
-                        ctx.restore();
                     }
 
                     if (progress >= 1) {
@@ -323,14 +341,30 @@ export function Game() {
                 }
             }
 
-            animFrameRef.current = requestAnimationFrame(render);
+            if (particles.length > 0) {
+                animFrameRef.current = requestAnimationFrame(render);
+            } else {
+                animFrameRef.current = null;
+            }
         };
 
-        animFrameRef.current = requestAnimationFrame(render);
+        const startLoop = () => {
+            if (animFrameRef.current === null) {
+                animFrameRef.current = requestAnimationFrame(render);
+            }
+        };
+        startChipLoopRef.current = startLoop;
+        if (activeParticlesRef.current.length > 0) {
+            startLoop();
+        }
 
         return () => {
             window.removeEventListener('resize', resizeCanvas);
-            if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+            startChipLoopRef.current = null;
+            if (animFrameRef.current !== null) {
+                cancelAnimationFrame(animFrameRef.current);
+                animFrameRef.current = null;
+            }
         };
     }, []);
 
@@ -413,6 +447,7 @@ export function Game() {
         for (let [type, count] of Object.entries(chipCounts)) {
             addChips(+type, count);
         }
+        startChipLoopRef.current?.();
 
         const totalChips = Object.values(chipCounts).reduce((sum, val) => sum + val, 0);
         const streamDurationMs = delayFormula(1) + 450;
@@ -495,6 +530,7 @@ export function Game() {
                 isCircle: true,
             });
         }
+        startChipLoopRef.current?.();
 
         const streamDurationMs = delayFormula(1) + 420;
         soundManager.playChipStreamSFX(totalChips, streamDurationMs);
@@ -666,20 +702,7 @@ export function Game() {
                         ? []
                         : !hasNewPlaySpecial
                             ? nextState.modifiers
-                            : (gameStateRef.current.modifiers ?? []).filter((mod: any) => {
-                                if (mod?.effect && typeof mod.effect === "object" && "reveal_card" in mod.effect) {
-                                    return false;
-                                }
-                                if (mod?.expiry && typeof mod.expiry === "object") {
-                                    if ("on_hand_end" in mod.expiry && (mod.expiry.on_hand_end?.count ?? 0) <= 1) {
-                                        return false;
-                                    }
-                                    if ("on_round_end" in mod.expiry && (mod.expiry.on_round_end?.count ?? 0) <= 1) {
-                                        return false;
-                                    }
-                                }
-                                return true;
-                            });
+                            : (gameStateRef.current.modifiers ?? []).filter((mod: WireActiveModifierView) => !mod.clearsOnHandEnd);
                     const clearedState: GameStateData = {
                         ...gameStateRef.current,
                         roundName: "preflop",
@@ -693,21 +716,20 @@ export function Game() {
                         winnerDraftOptions: null,
                         winnerDraftPendingPlayers: [],
                         modifiers: carryOverModifiers,
-                        modifierVars: isNewGame ? nextState.modifierVars : gameStateRef.current.modifierVars,
                         deckCards: (nextState.deckCards ?? 52) + deckCardsDealtInBatch,
                         players: nextState.players.map(nextP => {
                             const prevP = gameStateRef.current?.players.find(p => p.id === nextP.id);
                             return {
                                 ...nextP,
                                 chips: isNewGame
-                                    ? (config?.startingChips ?? 1000)
+                                    ? (configRef.current?.startingChips ?? 1000)
                                     : prevP
                                         ? (wasInActiveStreet ? prevP.chips + (prevP.totalBet || 0) : prevP.chips)
                                         : nextP.chips,
                                 holeCards: [],
                                 specialCards: isNewGame ? [] : (prevP?.specialCards ?? []),
                                 specialCardLimit: isNewGame
-                                    ? (config?.specialCardLimit ?? nextP.specialCardLimit)
+                                    ? (configRef.current?.specialCardLimit ?? nextP.specialCardLimit)
                                     : (prevP?.specialCardLimit ?? nextP.specialCardLimit),
                                 handType: '',
                                 totalBet: 0,
@@ -789,13 +811,13 @@ export function Game() {
                         }
                     }
 
-                    const dealX = sourceRect.left - targetRect.left;
-                    const dealY = sourceRect.top - targetRect.top;
+                    const dealX = Math.round((sourceRect.left + sourceRect.width / 2) - (targetRect.left + targetRect.width / 2));
+                    const dealY = Math.round((sourceRect.top + sourceRect.height / 2) - (targetRect.top + targetRect.height / 2));
 
                     element.style.setProperty("--deal-x", `${dealX}px`);
                     element.style.setProperty("--deal-y", `${dealY}px`);
 
-                    element.classList.remove(styles.animatingDeal, styles.animatingDealFlipped, styles.animatingDissolve, styles.animatingFlip, styles.animatingFlipToBack);
+                    element.classList.remove(styles.animatingDeal, styles.animatingDissolve, styles.animatingFlip, styles.animatingFlipToBack);
                     void element.offsetWidth;
                     element.classList.add(animClass);
 
@@ -823,7 +845,7 @@ export function Game() {
                     let slotElem: HTMLElement | null = null;
                     let slotCardInnerElem: HTMLElement | null = null;
                     let playedSlotIndex = isSelf
-                        ? (slotIndex ?? lastPlayedSpecialSlotIndexRef.current ?? selectedSpecialCardIndex)
+                        ? (slotIndex ?? lastPlayedSpecialSlotIndexRef.current ?? selectedSpecialCardIndexRef.current)
                         : null;
                     if (isSelf) lastPlayedSpecialSlotIndexRef.current = null;
 
@@ -1038,11 +1060,12 @@ export function Game() {
                             const cardValue = action.card;
                             if (actorId !== null && cardValue) {
                                 const currentMyId = myIdRef.current ?? myId;
-                                if (cardValue === "card_mimic") {
+                                const playAnimation = getSpecialCardInfo(cardValue).playAnimation;
+                                if (playAnimation === "none") {
                                     if (actorId === currentMyId) {
                                         lastPlayedSpecialSlotIndexRef.current = null;
                                     }
-                                } else if (getSpecialCardInfo(cardValue).isHeld) {
+                                } else if (playAnimation === "click") {
                                     if (actorId === currentMyId) {
                                         lastPlayedSpecialSlotIndexRef.current = null;
                                     }
@@ -1057,7 +1080,7 @@ export function Game() {
                         case "discardSpecial": {
                             const viewState = cloneCurrentState();
                             const actorId = event.actorId;
-                            const cardIndex = (action as any).cardIndex ?? (action as any).card_index ?? (action as any).index;
+                            const cardIndex = action.cardIndex;
                             if (actorId !== null && cardIndex !== undefined) {
                                 const hasReplaceForSlot = remainingEvents.some(
                                     ev =>
@@ -1080,28 +1103,30 @@ export function Game() {
                                 const slotWrapper = isSelf
                                     ? (target?.closest(`.${styles.specialSlotWrapper}`) as HTMLElement | null)
                                     : null;
-                                if (slotWrapper) {
-                                    slotWrapper.style.pointerEvents = "none";
-                                    setHoveredSpecialIndex(prev => (prev === cardIndex ? null : prev));
-                                }
-                                if (target) {
-                                    soundManager.playSound("dissolve");
-                                    await triggerInPlaceAnimation(target, target, styles.animatingDissolve, timing.dissolve);
-                                    target.style.opacity = "0";
-                                }
+                                try {
+                                    if (slotWrapper) {
+                                        slotWrapper.style.pointerEvents = "none";
+                                        setHoveredSpecialIndex(prev => (prev === cardIndex ? null : prev));
+                                    }
+                                    if (target) {
+                                        soundManager.playSound("dissolve");
+                                        await triggerInPlaceAnimation(target, target, styles.animatingDissolve, timing.dissolve);
+                                        target.style.opacity = "0";
+                                    }
 
-                                const player = viewState.players.find(p => p.id === actorId);
-                                if (player && cardIndex >= 0 && cardIndex < player.specialCards.length) {
-                                    player.specialCards.splice(cardIndex, 1);
-                                    applyState(viewState);
-                                    await nextFrame();
-                                }
-
-                                if (target) {
-                                    target.style.opacity = "";
-                                }
-                                if (slotWrapper) {
-                                    slotWrapper.style.pointerEvents = "";
+                                    const player = viewState.players.find(p => p.id === actorId);
+                                    if (player && cardIndex >= 0 && cardIndex < player.specialCards.length) {
+                                        player.specialCards.splice(cardIndex, 1);
+                                        applyState(viewState);
+                                        await nextFrame();
+                                    }
+                                } finally {
+                                    if (target) {
+                                        target.style.opacity = "";
+                                    }
+                                    if (slotWrapper) {
+                                        slotWrapper.style.pointerEvents = "";
+                                    }
                                 }
                             }
                             return;
@@ -1254,14 +1279,6 @@ export function Game() {
                 ): Promise<void> => {
                     if (!gameStateRef.current) return;
 
-                    const applyState = (state: GameStateData) => {
-                        gameStateRef.current = state;
-                        setGameState(state);
-                    };
-
-                    const cloneCurrentState = (): GameStateData =>
-                        JSON.parse(JSON.stringify(gameStateRef.current)) as GameStateData;
-
                     switch (event.action.type) {
                         case "dealHole":
                         case "dealSpecial": {
@@ -1305,8 +1322,11 @@ export function Game() {
                                         ? (specialSlotRefs.current[sourceSlot] ??
                                             (document.querySelector(`[data-slot-attr="special-${sourceSlot}"]`) as HTMLElement | null))
                                         : null;
+                                const resolvedSourceSlot =
+                                    (sourceSlotElem?.querySelector(`.${styles.cardInner}`) as HTMLElement | null) ??
+                                    sourceSlotElem;
                                 const source = isSpecial
-                                    ? sourceSlotElem ?? specialDeckRef.current ?? deckRef.current
+                                    ? resolvedSourceSlot ?? specialDeckRef.current ?? deckRef.current
                                     : deckRef.current;
 
                                 // the special card deal animation varies depending on the target
@@ -1384,30 +1404,6 @@ export function Game() {
                                 });
                             }
 
-                            return;
-                        }
-
-                        case "removeHole": {
-                            if (event.actorId === null) return;
-
-                            const viewState = cloneCurrentState();
-                            const player = viewState.players.find(c => c.id === event.actorId);
-                            const index = event.action.index;
-
-                            if (!player || index < 0 || index >= player.holeCards.length) return;
-
-                            const refKey = `hole-${event.actorId}-${index}`;
-                            const target = cardInnerRefs.current[refKey] ??
-                                (document.querySelector(`[data-hole-slot="${event.actorId}:${index}"] .${styles.cardInner}`) as HTMLDivElement | null);
-
-                            if (target) {
-                                soundManager.playSound("dissolve");
-                                await triggerInPlaceAnimation(target, target, styles.animatingDissolve, timing.dissolve);
-                            }
-
-                            player.holeCards.splice(index, 1);
-                            applyState(viewState);
-                            await nextFrame();
                             return;
                         }
 
@@ -1727,11 +1723,6 @@ export function Game() {
                     }
                 };
 
-                if (!previousState) {
-                    applyState(nextState);
-                    continue;
-                }
-
                 if (enteredPreflop) {
                     for (const ev of preHandEvents) {
                         if (ev.action.type === "gainChips" && ev.actorId !== null) {
@@ -1825,7 +1816,9 @@ export function Game() {
 
                             if (targetElem) {
                                 flipPromises.push(
-                                    triggerInPlaceAnimation(targetElem, targetElem, styles.animatingFlip, timing.flip)
+                                    triggerInPlaceAnimation(targetElem, targetElem, styles.animatingFlip, timing.flip).then(() => {
+                                        targetElem.classList.add(styles.cardFlipped);
+                                    })
                                 );
                             }
                         }
@@ -1886,6 +1879,9 @@ export function Game() {
         }
     };
 
+    const processEventQueueRef = useRef(processEventQueue);
+    processEventQueueRef.current = processEventQueue;
+
     useEffect(() => {
         if (!socket || !isConnected) {
             showToast("Disconnected from server", "error");
@@ -1920,7 +1916,6 @@ export function Game() {
                     roundNameRef.current = nextRound;
                     gamesPlayedRef.current = nextGamesPlayed;
                     turnDeadlineRef.current = null;
-                    turnStartTimeRef.current = null;
                     setTurnTimeRemaining(null);
                     setTurnStateTick(t => t + 1);
 
@@ -1939,10 +1934,13 @@ export function Game() {
             }
 
             eventQueueRef.current.push({ events: response.events ?? [], nextState: response.gameState });
-            processEventQueue();
+            processEventQueueRef.current();
         };
 
-        const handleGameConfig = (data: GameConfig) => setConfig(data);
+        const handleGameConfig = (data: GameConfig) => {
+            configRef.current = data;
+            setConfig(data);
+        };
 
         const handleInfo = (msg: string) => showToast(msg, "info");
         const handleError = (msg: string) => showToast(msg, "error");
@@ -1954,14 +1952,16 @@ export function Game() {
                 : Math.max(0, data.deadline - Date.now());
             activeTurnPlayerIdRef.current = data.turnPlayerId;
             turnDeadlineRef.current = Date.now() + localRemainingMs;
-            turnStartTimeRef.current = Date.now();
             setTurnTimeRemaining(Math.max(0, Math.ceil(localRemainingMs / 1000)));
             setTurnStateTick(t => t + 1);
         };
 
-        const handleDraftTimerStarted = (data: { duration: number; deadline: number }) => {
-            draftDeadlineRef.current = data.deadline;
-            setDraftTimeRemaining(data.duration);
+        const handleDraftTimerStarted = (data: { duration: number; deadline: number; remainingMs?: number }) => {
+            const localRemainingMs = typeof data.remainingMs === "number"
+                ? Math.max(0, data.remainingMs)
+                : Math.max(0, data.deadline - Date.now());
+            draftDeadlineRef.current = Date.now() + localRemainingMs;
+            setDraftTimeRemaining(Math.max(0, Math.ceil(localRemainingMs / 1000)));
             setDraftStateTick(t => t + 1);
         };
 
@@ -2017,7 +2017,7 @@ export function Game() {
         if (!selectedSpecialCardValue || playerId === myId) return;
 
         const info = getSpecialCardInfo(selectedSpecialCardValue);
-        if (info.target !== "other" && info.target !== "otherCard") return;
+        if (info.target !== "opponentPlayer" && info.target !== "opponentCard") return;
 
         setSelectedSpecialTarget(playerId);
         setSelectedTargetCardIndex(null);
@@ -2036,7 +2036,7 @@ export function Game() {
         } else if (info.target === "selfOrCommunityCard") {
             setSelectedSpecialTarget(targetPlayerId ?? null);
             setSelectedTargetCardIndex(cardIndex);
-        } else if (info.target === "otherCard" && selectedSpecialTarget !== null) {
+        } else if (info.target === "opponentCard" && selectedSpecialTarget !== null) {
             setSelectedTargetCardIndex(cardIndex);
         }
     };
@@ -2053,7 +2053,7 @@ export function Game() {
             case "none":
                 break;
 
-            case "other":
+            case "opponentPlayer":
                 if (selectedSpecialTarget == null) {
                     showToast("Select an opponent.", "warning");
                     return;
@@ -2082,7 +2082,7 @@ export function Game() {
                 cardIndex = selectedTargetCardIndex;
                 break;
 
-            case "otherCard":
+            case "opponentCard":
                 if (
                     selectedSpecialTarget == null ||
                     selectedTargetCardIndex == null
@@ -2107,7 +2107,13 @@ export function Game() {
 
         lastPlayedSpecialSlotIndexRef.current = selectedSpecialCardIndex;
 
-        sendPlayerMove(`special ${selectedSpecialCardValue} ${targetId ?? "none"} ${cardIndex ?? "none"} ${selectedSpecialCardIndex ?? "none"}`);
+        sendPlayerMove({
+            type: "playSpecial",
+            card: selectedSpecialCardValue,
+            ...(targetId !== undefined ? { targetId } : {}),
+            ...(cardIndex !== undefined ? { cardIndex } : {}),
+            ...(selectedSpecialCardIndex !== null ? { slotIndex: selectedSpecialCardIndex } : {}),
+        });
 
         cancelSelectedSpecialCard();
     };
@@ -2121,20 +2127,22 @@ export function Game() {
 
     const discardSelectedSpecialCard = () => {
         if (!socket || selectedSpecialCardIndex == null) return;
-        sendPlayerMove(`discardspecial ${selectedSpecialCardIndex}`);
+        sendPlayerMove({
+            type: "discardSpecial",
+            cardIndex: selectedSpecialCardIndex,
+        });
         cancelSelectedSpecialCard();
     };
 
-    const sendPlayerMove = (moveStr: string) => {
+    const sendPlayerMove = (action: PlayerAction) => {
         if (!socket) return;
         turnDeadlineRef.current = null;
-        turnStartTimeRef.current = null;
         setTurnTimeRemaining(null);
         if (turnTimerIntervalRef.current) {
             clearInterval(turnTimerIntervalRef.current);
             turnTimerIntervalRef.current = null;
         }
-        socket.emit("playerMove", moveStr);
+        socket.emit("playerMove", action);
     };
 
     const pickWinnerDraft = (choiceIndex: number) => {
@@ -2147,27 +2155,14 @@ export function Game() {
         socket.emit("winnerDraftSkip");
     };
 
-    const isMyTurn = meInGame?.isTurn && gameState?.roundName !== "room" && gameState?.roundName !== "preround" && gameState?.roundName !== "winnerdraft" && gameState?.roundName !== "showdown";
+    const isMyTurn = Boolean(meInGame?.isTurn && gameState?.roundName !== "room" && gameState?.roundName !== "preround" && gameState?.roundName !== "winnerdraft" && gameState?.roundName !== "showdown" && gameState?.roundName !== "gameover");
+    const turnActions = meInGame?.turnActions;
     const currentBetToCall = (gameState?.highestBet || 0) - (meInGame?.roundBet || 0);
-
-    const anteMult = gameState?.modifierVars?.anteMult ?? 1;
-    const effectiveMinRaise = Math.round((config?.minRaise ?? 10) * anteMult);
-
-    const maxBetMult = config?.maxBetMultiplier ?? 25;
-    const isUncapped = maxBetMult <= 0 || maxBetMult >= 55;
-    const effectiveBlind = Math.round((config?.blindSize ?? 20) * anteMult);
-    const fallbackMaxBet = isUncapped ? null : effectiveBlind * maxBetMult;
-    const effectiveMaxBet = gameState?.maxBet !== undefined ? gameState.maxBet : fallbackMaxBet;
-
-    const isPlayerAtMaxBet = effectiveMaxBet !== null && (meInGame?.totalBet ?? 0) >= effectiveMaxBet;
-    const remainingHandCapacity = effectiveMaxBet !== null ? Math.max(0, effectiveMaxBet - (meInGame?.totalBet ?? 0)) : Infinity;
-    const callPortion = Math.min(Math.max(0, currentBetToCall), meInGame?.chips ?? 0, remainingHandCapacity);
-    const maxRaiseFromCap = Math.max(0, remainingHandCapacity - callPortion);
-    const maxRaiseFromChips = Math.max(0, (meInGame?.chips ?? 0) - Math.max(0, currentBetToCall));
-    const maxRaisePossible = Math.max(0, Math.min(maxRaiseFromChips, maxRaiseFromCap));
-    const canRaise = isMyTurn && !meInGame.acted && !isPlayerAtMaxBet && maxRaisePossible > 0;
-    const actualCallCost = Math.min(Math.max(0, currentBetToCall), meInGame?.chips ?? 0, remainingHandCapacity);
-    const minRaisePossible = Math.min(effectiveMinRaise, maxRaisePossible);
+    const actualCallCost = turnActions?.callCost ?? 0;
+    const effectiveMinRaise = Math.max(1, turnActions?.effectiveMinRaise ?? config?.minRaise ?? 10);
+    const maxRaisePossible = turnActions?.maxRaise ?? 0;
+    const minRaisePossible = turnActions?.minRaise ?? Math.min(effectiveMinRaise, maxRaisePossible);
+    const canRaise = Boolean(isMyTurn && turnActions?.canRaise && maxRaisePossible > 0);
 
     useEffect(() => {
         if (maxRaisePossible > 0) {
@@ -2179,17 +2174,15 @@ export function Game() {
     }, [minRaisePossible, maxRaisePossible]);
 
     const activeModifiers: ActiveModifierInfo[] = useMemo(() => {
-        const typeCounts = new Map<string, number>();
-        return (gameState?.modifiers ?? []).map((m: any, idx: number) =>
-            parseModifier(m, idx, config?.blindSize, gameState?.modifierVars?.anteMult, gameState?.modifierVars?.potMult, {
-                myId,
-                players: gameState?.players,
-                lobbyPlayers,
-                totalPot: gameState?.overallSum,
-                typeCounts,
-            })
-        );
-    }, [gameState?.modifiers, config?.blindSize, gameState?.modifierVars?.anteMult, gameState?.modifierVars?.potMult, gameState?.overallSum, myId, gameState?.players, lobbyPlayers]);
+        return (gameState?.modifiers ?? []).map((m: WireActiveModifierView) => ({
+            id: m.id,
+            name: m.name,
+            description: resolvePlayerPlaceholders(m.description, lobbyPlayers),
+            duration: m.duration,
+            imgSrc: getSpecialCardImageUrl(m.icon),
+            isHeld: m.isHeld,
+        }));
+    }, [gameState?.modifiers, lobbyPlayers]);
 
     const [displayedModifiers, setDisplayedModifiers] = useState<(ActiveModifierInfo & { isRemoving?: boolean })[]>([]);
     const modifierRemoveTimersRef = useRef<Map<string, number>>(new Map());
@@ -2264,7 +2257,7 @@ export function Game() {
             turnTimerIntervalRef.current = null;
         }
 
-        const isRoundActive = roundNameRef.current && roundNameRef.current !== "room" && roundNameRef.current !== "preround" && roundNameRef.current !== "showdown";
+        const isRoundActive = roundNameRef.current && roundNameRef.current !== "room" && roundNameRef.current !== "preround" && roundNameRef.current !== "winnerdraft" && roundNameRef.current !== "showdown" && roundNameRef.current !== "gameover";
         const turnPlayerId = activeTurnPlayerIdRef.current;
 
         if (!isRoundActive || turnPlayerId === null || turnPlayerId === undefined || !config?.turnTimeout || !turnDeadlineRef.current) {
@@ -2346,7 +2339,7 @@ export function Game() {
     }, [draftStateTick]);
 
     useEffect(() => {
-        if (!isMyTurn || gameState?.roundName === "winnerdraft" || gameState?.roundName === "showdown" || gameState?.roundName === "preround" || gameState?.roundName === "room") {
+        if (!isMyTurn || gameState?.roundName === "winnerdraft" || gameState?.roundName === "showdown" || gameState?.roundName === "preround" || gameState?.roundName === "room" || gameState?.roundName === "gameover") {
             cancelSelectedSpecialCard();
         }
     }, [gameState?.roundName, isMyTurn]);
@@ -2356,10 +2349,6 @@ export function Game() {
             <WinnerDraftModal
                 options={!isAnimating && gameState?.winnerDraftOptions && gameState.winnerDraftOptions.length > 0 ? gameState.winnerDraftOptions : null}
                 timeRemaining={draftTimeRemaining}
-                blindSize={config?.blindSize}
-                anteMult={gameState?.modifierVars?.anteMult}
-                gambleSuccessChance={gameState?.modifierVars?.gambleSuccessChance}
-                lastPlayedConsumable={gameState?.modifierVars?.lastPlayedConsumable}
                 boxBorderColour={boxBorderColour}
                 onPick={pickWinnerDraft}
                 onSkip={skipWinnerDraft}
@@ -2450,15 +2439,15 @@ export function Game() {
                                 const selectedSpecialInfo = selectedSpecialCardValue ? getSpecialCardInfo(selectedSpecialCardValue) : null;
                                 const canTargetCommunity =
                                     (selectedSpecialInfo?.target === "communityCard" || selectedSpecialInfo?.target === "selfOrCommunityCard") &&
-                                    (card !== null || selectedSpecialCardValue === "draw_card_community");
+                                    card !== null;
                                 const isSelectedCard = canTargetCommunity && selectedSpecialTarget === null && selectedTargetCardIndex === idx;
 
                                 return (
                                     <div
                                         key={`community-slot-${idx}`}
-                                        ref={el => { communitySlotRefs.current[idx] = el; }}
+                                        data-community-slot={idx}
                                         className={`
-                                            ${styles.cardSlot}
+                                            ${styles.holeCardSlot}
                                             ${canTargetCommunity ? styles.targetableCard : ''}
                                             ${isSelectedCard ? styles.selectedTargetCard : ''}
                                         `}
@@ -2469,12 +2458,10 @@ export function Game() {
                                             }
                                         }}
                                     >
-                                        {card && (
-                                            <PlayingCard
-                                                card={card}
-                                                innerRef={el => { cardInnerRefs.current[`community-${idx}`] = el; }}
-                                            />
-                                        )}
+                                        <PlayingCard
+                                            card={card}
+                                            innerRef={el => { cardInnerRefs.current[`community-${idx}`] = el; }}
+                                        />
                                     </div>
                                 );
                             }}
@@ -2514,7 +2501,7 @@ export function Game() {
                             ? "var(--input-focus-colour)"
                             : boxBorderColour;
                     const selectedSpecialInfo = selectedSpecialCardValue ? getSpecialCardInfo(selectedSpecialCardValue) : null;
-                    const canTargetPlayer = (selectedSpecialInfo?.target === "other" || selectedSpecialInfo?.target === "otherCard") && p.id !== myId && !p.folded;
+                    const canTargetPlayer = (selectedSpecialInfo?.target === "opponentPlayer" || selectedSpecialInfo?.target === "opponentCard") && p.id !== myId && !p.folded;
 
                     return (
                         <div
@@ -2571,7 +2558,7 @@ export function Game() {
                                             renderCard={(card, cardIndex) => {
                                                 const canTargetHoleCard = selectedSpecialInfo && (
                                                     (isMe && (selectedSpecialInfo.target === "selfCard" || selectedSpecialInfo.target === "selfOrCommunityCard") && card !== null) ||
-                                                    (!isMe && selectedSpecialInfo.target === "otherCard" && selectedSpecialTarget === p.id)
+                                                    (!isMe && selectedSpecialInfo.target === "opponentCard" && selectedSpecialTarget === p.id)
                                                 );
                                                 const isSelectedHoleCard = Boolean(
                                                     canTargetHoleCard &&
@@ -2679,29 +2666,8 @@ export function Game() {
                                                     onMouseEnter={() => card ? setHoveredSpecialIndex(index) : undefined}
                                                     onMouseLeave={() => setHoveredSpecialIndex(null)}
                                                 >
-                                                    {card && (card as any).visibility === "visible" && (card as any).value && hoveredSpecialIndex === index && (() => {
-                                                        const cardValue = (card as any).value as string;
-                                                        let saplingPayout: number | undefined;
-                                                        if (cardValue === "chip_sapling") {
-                                                            let saplingIdx = 0;
-                                                            for (let i = 0; i < index; i += 1) {
-                                                                const prevCard = meInGame.specialCards[i];
-                                                                if (prevCard?.visibility === "visible" && prevCard.value === "chip_sapling") {
-                                                                    saplingIdx += 1;
-                                                                }
-                                                            }
-                                                            saplingPayout = meInGame.saplingPayouts?.[saplingIdx];
-                                                        }
-                                                        const cardInfo = getSpecialCardInfo(
-                                                            cardValue,
-                                                            config?.blindSize,
-                                                            gameState?.modifierVars?.anteMult,
-                                                            gameState?.modifierVars?.gambleSuccessChance,
-                                                            saplingPayout,
-                                                            meInGame.vendingStock,
-                                                            gameState?.modifierVars?.lastPlayedConsumable,
-                                                            meInGame.recyclesRemaining
-                                                        );
+                                                    {card && card.visibility === "visible" && card.value && hoveredSpecialIndex === index && (() => {
+                                                        const cardInfo = getSpecialCardInfo(card.value, card.description);
                                                         return (
                                                             <div
                                                                 className={[
@@ -2715,24 +2681,20 @@ export function Game() {
 
                                                                 {isSelected && (
                                                                     <>
-                                                                        {cardInfo.target === "other" &&
+                                                                        {cardInfo.target === "opponentPlayer" &&
                                                                             selectedSpecialTarget === null && <span className={styles.specialSelectionInstruction}>Select an opponent</span>}
 
                                                                         {cardInfo.target === "selfCard" &&
-                                                                            cardInfo.requiresTargetIndex &&
                                                                             selectedTargetCardIndex === null && <span className={styles.specialSelectionInstruction}>Select one of your own hole cards</span>}
 
                                                                         {cardInfo.target === "selfOrCommunityCard" &&
-                                                                            cardInfo.requiresTargetIndex &&
                                                                             selectedTargetCardIndex === null && <span className={styles.specialSelectionInstruction}>Select a hole or community card</span>}
 
-                                                                        {cardInfo.target === "otherCard" &&
-                                                                            cardInfo.requiresTargetIndex &&
+                                                                        {cardInfo.target === "opponentCard" &&
                                                                             selectedSpecialTarget !== null &&
                                                                             selectedTargetCardIndex === null && <span className={styles.specialSelectionInstruction}>Select an opponent hole card</span>}
 
                                                                         {cardInfo.target === "communityCard" &&
-                                                                            cardInfo.requiresTargetIndex &&
                                                                             selectedTargetCardIndex === null && <span className={styles.specialSelectionInstruction}>Select a community card</span>}
                                                                     </>
                                                                 )}
@@ -2767,37 +2729,15 @@ export function Game() {
                         <>
 
                             {selectedSpecialCardValue ? (() => {
-                                const selectedInfo = getSpecialCardInfo(
-                                    selectedSpecialCardValue,
-                                    config?.blindSize,
-                                    gameState?.modifierVars?.anteMult,
-                                    gameState?.modifierVars?.gambleSuccessChance,
-                                    undefined,
-                                    meInGame.vendingStock,
-                                    gameState?.modifierVars?.lastPlayedConsumable,
-                                    meInGame.recyclesRemaining
-                                );
-                                const isSelectedHeld = Boolean(selectedInfo.isHeld);
-                                const isSelectedUsableHeld = Boolean(selectedInfo.isUsableHeld);
-                                const vendingCost = (config?.blindSize ?? 20) <= 0
-                                    ? 0
-                                    : Math.max(1, Math.round((config?.blindSize ?? 20) * (gameState?.modifierVars?.anteMult ?? 1) * 0.5));
-                                const vendingBlocked =
-                                    selectedSpecialCardValue === "vending_machine" &&
-                                    ((meInGame.vendingStock ?? 0) <= 0 ||
-                                        meInGame.chips < vendingCost ||
-                                        meInGame.specialCards.length >= (meInGame.specialCardLimit ?? config?.specialCardLimit ?? 0));
-                                const draftStarBlocked =
-                                    selectedSpecialCardValue === "draft_star" &&
-                                    gameState?.roundName !== "preflop";
-                                const cardMimicBlocked =
-                                    selectedSpecialCardValue === "card_mimic" &&
-                                    !gameState?.modifierVars?.lastPlayedConsumable;
-                                const canUseSelectedSpecial = (!isSelectedHeld || isSelectedUsableHeld) && !vendingBlocked && !draftStarBlocked && !cardMimicBlocked;
-                                const canRecycleSelected =
-                                    !isSelectedHeld &&
-                                    (meInGame.recyclesRemaining ?? 0) > 0 &&
-                                    meInGame.specialCards.length <= (meInGame.specialCardLimit ?? config?.specialCardLimit ?? 0);
+                                const selectedInfo = getSpecialCardInfo(selectedSpecialCardValue);
+                                const isSelectedHeld = selectedInfo.isHeld;
+                                const isSelectedUsableHeld = selectedInfo.isUsableHeld;
+                                const canUseSelectedSpecial = selectedSpecialCardIndex !== null
+                                    ? (turnActions?.specialCardsUsable[selectedSpecialCardIndex] ?? (!isSelectedHeld || isSelectedUsableHeld))
+                                    : false;
+                                const canRecycleSelected = selectedSpecialCardIndex !== null
+                                    ? (turnActions?.specialCardsRecyclable[selectedSpecialCardIndex] ?? false)
+                                    : false;
 
                                 return (
                                 <div className={styles.turnBar}>
@@ -2825,7 +2765,7 @@ export function Game() {
                                 );
                             })() : (
                                 <div className={styles.turnBar}>
-                                    <button type="button" className={styles.btnWrapper} disabled={meInGame.acted || isAnimating} onClick={() => sendPlayerMove("call")}>
+                                    <button type="button" className={styles.btnWrapper} disabled={meInGame.acted || isAnimating} onClick={() => sendPlayerMove({ type: "call" })}>
                                         <PixelBox innerClassName={`${styles.btnInner} ${currentBetToCall > 0 ? styles.btnPrimary : ''}`} borderColour={boxBorderColour}>
                                             {currentBetToCall <= 0 ? "Check" : (actualCallCost <= 0 ? "Call" : `Call (${actualCallCost})`)}
                                         </PixelBox>
@@ -2833,7 +2773,7 @@ export function Game() {
 
                                     {canRaise && (
                                         <>
-                                            <button type="button" className={styles.btnWrapper} disabled={meInGame.acted || isAnimating} onClick={() => sendPlayerMove(`raise ${raiseAmount}`)}>
+                                            <button type="button" className={styles.btnWrapper} disabled={meInGame.acted || isAnimating} onClick={() => sendPlayerMove({ type: "raise", amount: raiseAmount })}>
                                                 <PixelBox innerClassName={`${styles.btnInner} ${styles.btnPrimary}`} borderColour={boxBorderColour}>
                                                     Raise
                                                 </PixelBox>
@@ -2861,7 +2801,7 @@ export function Game() {
                                         </>
                                     )}
 
-                                    <button type="button" className={styles.btnWrapper} disabled={meInGame.acted || isAnimating} onClick={() => sendPlayerMove("fold")}>
+                                    <button type="button" className={styles.btnWrapper} disabled={meInGame.acted || isAnimating} onClick={() => sendPlayerMove({ type: "fold" })}>
                                         <PixelBox innerClassName={`${styles.btnInner} ${styles.btnDanger}`} borderColour={boxBorderColour}>
                                             Fold
                                         </PixelBox>
@@ -2918,7 +2858,7 @@ export function Game() {
 
                 <button type="button" className={`${styles.btnWrapper} ${styles.leaveGameBtn}`} onClick={leaveGame}>
                     <PixelBox innerClassName={`${styles.btnInner} ${styles.btnDanger}`} borderColour={boxBorderColour}>
-                        {leaveGameText.current}
+                        {leaveGameText}
                     </PixelBox>
                 </button>
             </footer>
