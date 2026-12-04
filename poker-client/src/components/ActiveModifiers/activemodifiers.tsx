@@ -7,7 +7,7 @@ interface ActiveModifiersProps {
     displayedModifiers: (ActiveModifierInfo & { isRemoving?: boolean })[];
 }
 
-export const ActiveModifiers: React.FC<ActiveModifiersProps> = ({ displayedModifiers }) => {
+export const ActiveModifiers: React.FC<ActiveModifiersProps> = React.memo(({ displayedModifiers }) => {
     if (!displayedModifiers || displayedModifiers.length === 0) return null;
 
     return (
@@ -48,4 +48,4 @@ export const ActiveModifiers: React.FC<ActiveModifiersProps> = ({ displayedModif
             ))}
         </div>
     );
-};
+});

@@ -4,11 +4,18 @@ const assetModules = import.meta.glob('../assets/**/*.{png,jpg,jpeg,svg,otf,mp3,
     import: 'default',
 });
 
+const resolvedUrlCache = new Map<string, string>();
+
 /**
  * Resolves asset lookups to the url
  */
 export function getAssetUrl(path: string): string {
     if (!path) return '';
+    const cached = resolvedUrlCache.get(path);
+    if (cached !== undefined) {
+        return cached;
+    }
+
     const relative = path
         .replace(/^\/src\/assets\//, '')
         .replace(/^src\/assets\//, '')
@@ -17,8 +24,7 @@ export function getAssetUrl(path: string): string {
 
     const key = `../assets/${relative}`;
     const resolved = assetModules[key];
-    if (typeof resolved === 'string') {
-        return resolved;
-    }
-    return path;
+    const url = typeof resolved === 'string' ? resolved : path;
+    resolvedUrlCache.set(path, url);
+    return url;
 }

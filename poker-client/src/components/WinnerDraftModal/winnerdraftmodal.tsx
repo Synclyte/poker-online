@@ -1,27 +1,20 @@
 import React from 'react';
 import { PixelBox } from '../PixelBox/pixelbox';
 import { SpecialCard, SpecialCardMeta, getSpecialCardInfo } from '../Card/card';
+import { WinnerDraftOption } from '../../pages/Game/game.types';
 import styles from '../../pages/Game/game.module.css';
 
 interface WinnerDraftModalProps {
-    options: string[] | null | undefined;
+    options: WinnerDraftOption[] | null | undefined;
     timeRemaining: number | null;
-    blindSize?: number;
-    anteMult?: number;
-    gambleSuccessChance?: number;
-    lastPlayedConsumable?: string | null;
     boxBorderColour: string;
     onPick: (choiceIndex: number) => void;
     onSkip: () => void;
 }
 
-export const WinnerDraftModal: React.FC<WinnerDraftModalProps> = ({
+export const WinnerDraftModal: React.FC<WinnerDraftModalProps> = React.memo(({
     options,
     timeRemaining,
-    blindSize,
-    anteMult,
-    gambleSuccessChance,
-    lastPlayedConsumable,
     boxBorderColour,
     onPick,
     onSkip,
@@ -47,20 +40,12 @@ export const WinnerDraftModal: React.FC<WinnerDraftModalProps> = ({
                 </div>
 
                 <div className={styles.winnerDraftOptions}>
-                    {options.map((cardValue, index) => {
-                        const info = getSpecialCardInfo(
-                            cardValue,
-                            blindSize,
-                            anteMult,
-                            gambleSuccessChance,
-                            undefined,
-                            undefined,
-                            lastPlayedConsumable,
-                        );
+                    {options.map((opt, index) => {
+                        const info = getSpecialCardInfo(opt.id, opt.description);
 
                         return (
                             <button
-                                key={`draft-option-${cardValue}-${index}`}
+                                key={`draft-option-${opt.id}-${index}`}
                                 type="button"
                                 className={styles.winnerDraftOptionBtn}
                                 onClick={() => onPick(index)}
@@ -77,7 +62,7 @@ export const WinnerDraftModal: React.FC<WinnerDraftModalProps> = ({
                                     backgroundColour="#232332"
                                 >
                                     <div className={styles.winnerDraftCardPreview}>
-                                        <SpecialCard card={{ visibility: "visible", value: cardValue }} />
+                                        <SpecialCard card={{ visibility: "visible", value: opt.id }} />
                                     </div>
                                     <div className={styles.winnerDraftOptionName}>{info.label}</div>
                                 </PixelBox>
@@ -98,4 +83,4 @@ export const WinnerDraftModal: React.FC<WinnerDraftModalProps> = ({
             </PixelBox>
         </div>
     );
-};
+});

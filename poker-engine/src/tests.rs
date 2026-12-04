@@ -72,8 +72,9 @@ mod tests {
             assert_eq!(SpecialCard::from_str("ReplaceCardSelf"), None);
             assert_eq!(SpecialCard::from_str("replaceCardSelf"), None);
             assert_eq!(SpecialCard::from_str("reveal_opponent_card"), None);
-            assert_eq!(serde_json::to_string(&ModifierEffect::RaisesBlocked).unwrap(), "\"raises_blocked\"");
-            assert_eq!(serde_json::to_string(&DrawRule::HigherThanLast).unwrap(), "\"higher_than_last\"");
+            assert_eq!(serde_json::to_string(&PlayAnimation::Center).unwrap(), "\"center\"");
+            assert_eq!(serde_json::to_string(&PlayAnimation::Click).unwrap(), "\"click\"");
+            assert_eq!(serde_json::to_string(&PlayAnimation::None).unwrap(), "\"none\"");
             assert_eq!(serde_json::to_string(&crate::poker::HandType::ThreeOfAKind).unwrap(), "\"three_of_a_kind\"");
             assert_eq!(serde_json::to_string(&SpecialCardRarity::Common).unwrap(), "\"common\"");
             assert_eq!(serde_json::to_string(&SpecialCardRarity::Uncommon).unwrap(), "\"uncommon\"");
@@ -188,6 +189,7 @@ mod tests {
                     card: SpecialCard::DrawHeart,
                     target_id: None,
                     card_index: None,
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -199,6 +201,7 @@ mod tests {
                     card: SpecialCard::DrawHeart,
                     target_id: None,
                     card_index: None,
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -211,6 +214,7 @@ mod tests {
                     card: SpecialCard::ReplaceCardSelf,
                     target_id: Some(p1_id),
                     card_index: Some(0),
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -231,6 +235,7 @@ mod tests {
                     card: SpecialCard::ReplaceCardSelf,
                     target_id: Some(p0_id),
                     card_index: Some(0),
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -271,6 +276,7 @@ mod tests {
                     card: SpecialCard::DrawSameSuitAsLast,
                     target_id: None,
                     card_index: None,
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -280,6 +286,7 @@ mod tests {
                     card: SpecialCard::DrawCardSelf,
                     target_id: None,
                     card_index: None,
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -294,6 +301,7 @@ mod tests {
                     card: SpecialCard::DrawHigherThanLast,
                     target_id: None,
                     card_index: None,
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -303,6 +311,7 @@ mod tests {
                     card: SpecialCard::ReplaceCardSelf,
                     target_id: Some(p0_id),
                     card_index: Some(0),
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -324,6 +333,7 @@ mod tests {
                     card: SpecialCard::Discard,
                     target_id: None,
                     card_index: None,
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -335,6 +345,7 @@ mod tests {
                     card: SpecialCard::ReplaceCardSelf,
                     target_id: Some(p0_id),
                     card_index: Some(0),
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -362,6 +373,7 @@ mod tests {
                         card: SpecialCard::PotMult,
                         target_id: None,
                         card_index: None,
+                        slot_index: None,
                     },
                 )
                 .unwrap();
@@ -409,18 +421,30 @@ mod tests {
                     card: SpecialCard::RevealCard,
                     target_id: Some(p1_id),
                     card_index: Some(0),
+                    slot_index: None,
                 },
             )
             .unwrap();
-            game.player_move(
-                p0_id,
-                PlaySpecial {
-                    card: SpecialCard::HandSwap,
-                    target_id: Some(p1_id),
-                    card_index: None,
-                },
-            )
-            .unwrap();
+            let swap_events = game
+                .player_move(
+                    p0_id,
+                    PlaySpecial {
+                        card: SpecialCard::HandSwap,
+                        target_id: Some(p1_id),
+                        card_index: None,
+                        slot_index: None,
+                    },
+                )
+                .unwrap();
+            assert!(swap_events.iter().any(|e| {
+                e.actor_id == Some(p0_id)
+                    && !e.private
+                    && matches!(e.action, crate::MoveAction::SwapHands { target_id } if target_id == p1_id)
+            }));
+            assert_eq!(
+                serde_json::to_value(&crate::MoveAction::SwapHands { target_id: p1_id }).unwrap(),
+                serde_json::json!({ "type": "swapHands", "targetId": p1_id })
+            );
 
             assert_eq!(game.players[p0_idx].cards, p1_cards);
             assert_eq!(game.players[p1_idx].cards, p0_cards);
@@ -446,6 +470,7 @@ mod tests {
                     card: SpecialCard::RevealCard,
                     target_id: Some(p1_id),
                     card_index: Some(2),
+                    slot_index: None,
                 },
             );
             assert_eq!(res_already_visible.unwrap_err(), GameError::CardAlreadyVisible);
@@ -455,6 +480,7 @@ mod tests {
                     card: SpecialCard::RevealCard,
                     target_id: Some(p1_id),
                     card_index: Some(1),
+                    slot_index: None,
                 },
             );
             assert!(res_hidden_slot.is_ok());
@@ -487,6 +513,7 @@ mod tests {
                         card: SpecialCard::HandSwap,
                         target_id: Some(p1_id),
                         card_index: None,
+                        slot_index: None,
                     },
                 )
                 .expect("Failed HandSwap should return Ok events so client syncs and animates");
@@ -566,6 +593,7 @@ mod tests {
                     card: SpecialCard::WithdrawBet,
                     target_id: None,
                     card_index: None,
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -602,6 +630,7 @@ mod tests {
                     card: SpecialCard::RevealCard,
                     target_id: Some(p1_id),
                     card_index: Some(0),
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -614,6 +643,7 @@ mod tests {
                     card: SpecialCard::ReplaceCardSelf,
                     target_id: Some(p1_id),
                     card_index: Some(0),
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -650,6 +680,7 @@ mod tests {
                     card: SpecialCard::RevealCard,
                     target_id: Some(p1_id),
                     card_index: Some(0),
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -661,6 +692,7 @@ mod tests {
                     card: SpecialCard::RevealCard,
                     target_id: Some(p1_id),
                     card_index: Some(0),
+                    slot_index: None,
                 },
             );
             assert_eq!(dup.unwrap_err(), GameError::CardAlreadyVisible);
@@ -673,6 +705,7 @@ mod tests {
                     card: SpecialCard::RevealCard,
                     target_id: Some(p1_id),
                     card_index: Some(1),
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -721,17 +754,24 @@ mod tests {
                 game.players[p0_idx].special_cards.push(SpecialCard::RankBoost);
             }
 
-            game.player_move(
-                p0_id,
-                PlaySpecial {
-                    card: SpecialCard::RankBoost,
-                    target_id: Some(p0_id),
-                    card_index: Some(1),
-                },
-            )
-            .unwrap();
+            let rb_hole_events = game
+                .player_move(
+                    p0_id,
+                    PlaySpecial {
+                        card: SpecialCard::RankBoost,
+                        target_id: Some(p0_id),
+                        card_index: Some(1),
+                        slot_index: None,
+                    },
+                )
+                .unwrap();
             assert_eq!(game.players[p0_idx].cards[1].card().rank, Rank::Ten);
             assert_eq!(game.players[p0_idx].cards[1].card().suit, Suit::Hearts);
+            assert!(rb_hole_events.iter().any(|e| {
+                e.actor_id == Some(p0_id)
+                    && !e.private
+                    && matches!(e.action, crate::MoveAction::ReplaceHole { index: 1 })
+            }));
 
             game.player_move(
                 p0_id,
@@ -739,6 +779,7 @@ mod tests {
                     card: SpecialCard::RankBoost,
                     target_id: Some(p0_id),
                     card_index: Some(0),
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -752,6 +793,7 @@ mod tests {
                     card: SpecialCard::RankBoost,
                     target_id: Some(p0_id),
                     card_index: Some(2),
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -766,6 +808,7 @@ mod tests {
                     card: SpecialCard::RankBoost,
                     target_id: Some(p0_id),
                     card_index: Some(3),
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -779,6 +822,7 @@ mod tests {
                     card: SpecialCard::RankBoost,
                     target_id: Some(p0_id),
                     card_index: Some(4),
+                    slot_index: None,
                 },
             );
             assert_eq!(err.unwrap_err(), GameError::InvalidAction);
@@ -790,17 +834,24 @@ mod tests {
                 ExpandedCard::Unmarked,
             ];
             game.players[p0_idx].special_cards.push(SpecialCard::RankBoost);
-            game.player_move(
-                p0_id,
-                PlaySpecial {
-                    card: SpecialCard::RankBoost,
-                    target_id: None,
-                    card_index: Some(0),
-                },
-            )
-            .unwrap();
+            let rb_comm_events = game
+                .player_move(
+                    p0_id,
+                    PlaySpecial {
+                        card: SpecialCard::RankBoost,
+                        target_id: None,
+                        card_index: Some(0),
+                        slot_index: None,
+                    },
+                )
+                .unwrap();
             assert_eq!(game.community[0].card().rank, Rank::Ace);
             assert_eq!(game.community[0].card().suit, Suit::Diamonds);
+            assert!(rb_comm_events.iter().any(|e| {
+                e.actor_id.is_none()
+                    && !e.private
+                    && matches!(e.action, crate::MoveAction::ReplaceCommunity { index: 0 })
+            }));
 
             game.player_move(
                 p0_id,
@@ -808,6 +859,7 @@ mod tests {
                     card: SpecialCard::RankBoost,
                     target_id: None,
                     card_index: Some(1),
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -830,17 +882,24 @@ mod tests {
             game.players[p0_idx].card_visibility = vec![vec![], vec![], vec![]];
             game.players[p0_idx].special_cards.push(SpecialCard::SuitMatch);
 
-            game.player_move(
-                p0_id,
-                PlaySpecial {
-                    card: SpecialCard::SuitMatch,
-                    target_id: Some(p0_id),
-                    card_index: Some(0),
-                },
-            )
-            .unwrap();
+            let sm_events = game
+                .player_move(
+                    p0_id,
+                    PlaySpecial {
+                        card: SpecialCard::SuitMatch,
+                        target_id: Some(p0_id),
+                        card_index: Some(0),
+                        slot_index: None,
+                    },
+                )
+                .unwrap();
             assert_eq!(game.players[p0_idx].cards[0].card().rank, Rank::Two);
             assert_eq!(game.players[p0_idx].cards[0].card().suit, Suit::Hearts);
+            assert!(sm_events.iter().any(|e| {
+                e.actor_id == Some(p0_id)
+                    && !e.private
+                    && matches!(e.action, crate::MoveAction::ReplaceHole { index: 0 })
+            }));
 
             // Rejects when no other suited PlayingCard exists in hand
             game.players[p0_idx].cards = vec![
@@ -854,6 +913,7 @@ mod tests {
                     card: SpecialCard::SuitMatch,
                     target_id: Some(p0_id),
                     card_index: Some(0),
+                    slot_index: None,
                 },
             );
             assert_eq!(err.unwrap_err(), GameError::InvalidAction);
@@ -882,6 +942,7 @@ mod tests {
                     card: SpecialCard::RevealCard,
                     target_id: Some(p1_id),
                     card_index: Some(0),
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -901,6 +962,7 @@ mod tests {
                     card: SpecialCard::DrawHeart,
                     target_id: None,
                     card_index: None,
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -910,6 +972,7 @@ mod tests {
                     card: SpecialCard::RedrawHand,
                     target_id: None,
                     card_index: None,
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -939,6 +1002,7 @@ mod tests {
                         card: SpecialCard::LossInsurance,
                         target_id: None,
                         card_index: None,
+                        slot_index: None,
                     },
                 )
                 .unwrap();
@@ -974,6 +1038,7 @@ mod tests {
                     card: SpecialCard::LossInsurance,
                     target_id: None,
                     card_index: None,
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -1032,6 +1097,7 @@ mod tests {
                     card: SpecialCard::LossInsurance,
                     target_id: None,
                     card_index: None,
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -1046,6 +1112,7 @@ mod tests {
                     card: SpecialCard::WithdrawBet,
                     target_id: None,
                     card_index: None,
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -1071,6 +1138,7 @@ mod tests {
                     card: SpecialCard::BetRebate,
                     target_id: None,
                     card_index: None,
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -1106,6 +1174,7 @@ mod tests {
                     card: SpecialCard::BetRebate,
                     target_id: None,
                     card_index: None,
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -1219,6 +1288,7 @@ mod tests {
                         card: SpecialCard::ChipStipend,
                         target_id: None,
                         card_index: None,
+                        slot_index: None,
                     },
                 )
                 .unwrap();
@@ -1244,6 +1314,7 @@ mod tests {
                     card: SpecialCard::AnteUp,
                     target_id: None,
                     card_index: None,
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -1312,6 +1383,7 @@ mod tests {
                     card: SpecialCard::Draw,
                     target_id: None,
                     card_index: None,
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -1340,6 +1412,7 @@ mod tests {
                         card: SpecialCard::ChipBoost,
                         target_id: None,
                         card_index: None,
+                        slot_index: None,
                     },
                 )
                 .unwrap();
@@ -1367,6 +1440,7 @@ mod tests {
                         card: SpecialCard::LossInsurance,
                         target_id: None,
                         card_index: None,
+                        slot_index: None,
                     },
                 )
                 .unwrap();
@@ -1399,6 +1473,7 @@ mod tests {
                         card: SpecialCard::LossInsurance,
                         target_id: None,
                         card_index: None,
+                        slot_index: None,
                     },
                 )
                 .unwrap();
@@ -1453,6 +1528,7 @@ mod tests {
                         card: SpecialCard::ChipStipend,
                         target_id: None,
                         card_index: None,
+                        slot_index: None,
                     },
                 )
                 .unwrap();
@@ -1463,6 +1539,7 @@ mod tests {
                         card: SpecialCard::BetRebate,
                         target_id: None,
                         card_index: None,
+                        slot_index: None,
                     },
                 )
                 .unwrap();
@@ -1530,7 +1607,7 @@ mod tests {
             let v0_id = free_vend_game.get_current_turn_player_id();
             let v0_idx = free_vend_game.get_player_index(v0_id).unwrap();
             free_vend_game.players[v0_idx].special_cards.push(SpecialCard::VendingMachine);
-            free_vend_game.players[v0_idx].vending_stock = 1;
+            free_vend_game.special.set_vending_stock(v0_id, 1);
             let free_vend_events = free_vend_game
                 .player_move(
                     v0_id,
@@ -1538,6 +1615,7 @@ mod tests {
                         card: SpecialCard::VendingMachine,
                         target_id: None,
                         card_index: None,
+                        slot_index: None,
                     },
                 )
                 .unwrap();
@@ -1552,7 +1630,7 @@ mod tests {
             let mut gamble_game = started_game();
             let g0_id = gamble_game.get_current_turn_player_id();
             let g0_idx = gamble_game.get_player_index(g0_id).unwrap();
-            gamble_game.special.modifiers.vars.gamble_success_chance = 0.0;
+            gamble_game.special.gamble_success_chance = 0.0;
             gamble_game.players[g0_idx].chips = 500;
             gamble_game.players[g0_idx].special_cards.push(SpecialCard::ChipGamble);
             let chips_before = gamble_game.players[g0_idx].chips;
@@ -1563,6 +1641,7 @@ mod tests {
                         card: SpecialCard::ChipGamble,
                         target_id: None,
                         card_index: None,
+                        slot_index: None,
                     },
                 )
                 .unwrap();
@@ -1571,7 +1650,7 @@ mod tests {
             assert!(gamble_events.iter().any(|e| {
                 e.actor_id == Some(g0_id)
                     && !e.private
-                    && matches!(e.action, crate::MoveAction::LoseChips { amount } if amount == expected_loss)
+                    && matches!(e.action, crate::MoveAction::LoseChips { amount, .. } if amount == expected_loss)
             }));
         }
 
@@ -1594,6 +1673,7 @@ mod tests {
                     card: SpecialCard::ExtraSlot,
                     target_id: None,
                     card_index: None,
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -1602,10 +1682,9 @@ mod tests {
             assert_eq!(game.player_special_card_limit(p1_idx), base_limit);
             let p0_view = crate::api::view_game_state(&game, p0_id);
             let p1_view = crate::api::view_game_state(&game, p1_id);
-            assert!(p0_view.modifiers.iter().any(|m| matches!(
-                m.effect,
-                ModifierEffect::ExtraSlot { player_id, extra_slots: 1 } if player_id == p0_id
-            )));
+            assert!(p0_view.modifiers.iter().any(|m| {
+                m.id == "modifier-extra_slot-0" && m.name == "Extra Slot (+1)"
+            }));
             assert!(p1_view.modifiers.is_empty());
 
             // Persists across hands and allows filling up to base_limit + 1
@@ -1613,10 +1692,9 @@ mod tests {
             game.end_hand(&mut events);
             game.start_new_hand(&mut events);
             assert_eq!(game.player_special_card_limit(p0_idx), base_limit + 1);
-            assert!(crate::api::view_game_state(&game, p0_id).modifiers.iter().any(|m| matches!(
-                m.effect,
-                ModifierEffect::ExtraSlot { player_id, extra_slots: 1 } if player_id == p0_id
-            )));
+            assert!(crate::api::view_game_state(&game, p0_id).modifiers.iter().any(|m| {
+                m.id == "modifier-extra_slot-0" && m.name == "Extra Slot (+1)"
+            }));
 
             game.players[p0_idx].special_cards = vec![SpecialCard::ChipBoost; base_limit];
             game.players[p1_idx].special_cards = vec![SpecialCard::ChipBoost; base_limit];
@@ -1691,28 +1769,35 @@ mod tests {
                         card,
                         target_id,
                         card_index,
+                        slot_index: None,
                     },
                 )
                 .unwrap();
             }
 
             let p0_mods = crate::api::view_game_state(&game, p0_id).modifiers;
-            assert!(p0_mods.iter().any(|m| matches!(m.effect, ModifierEffect::LossInsurance { player_id, .. } if player_id == p0_id)));
-            assert!(p0_mods.iter().any(|m| matches!(m.effect, ModifierEffect::BetRebate { player_id, .. } if player_id == p0_id)));
-            assert!(p0_mods.iter().any(|m| matches!(m.effect, ModifierEffect::ChipStipend { player_id } if player_id == p0_id)));
-            assert!(p0_mods.iter().any(|m| matches!(m.effect, ModifierEffect::ExtraSlot { player_id, extra_slots: 2 } if player_id == p0_id)));
-            assert!(p0_mods.iter().any(|m| matches!(m.effect, ModifierEffect::RevealCard { target_id, viewer_id, .. } if target_id == p1_id && viewer_id == p0_id)));
-            assert!(p0_mods.iter().any(|m| matches!(m.effect, ModifierEffect::PotMultiplier { .. })));
+            assert!(p0_mods.iter().any(|m| m.id.starts_with("modifier-loss_insurance-")));
+            assert!(p0_mods.iter().any(|m| m.id.starts_with("modifier-bet_rebate-")));
+            assert!(p0_mods.iter().any(|m| m.id.starts_with("modifier-chip_stipend-")));
+            assert!(p0_mods.iter().any(|m| m.id.starts_with("modifier-extra_slot-") && m.name == "Extra Slot (+2)"));
+            assert!(p0_mods.iter().any(|m| {
+                m.id == format!("modifier-reveal_card-{}-0-{}-0", p1_id, p0_id)
+                    && m.description.contains(&format!("[[player:{}]]", p1_id))
+            }));
+            assert!(p0_mods.iter().any(|m| m.id.starts_with("modifier-pot_multiplier-")));
             assert_eq!(p0_mods.len(), 6);
 
             let p1_mods = crate::api::view_game_state(&game, p1_id).modifiers;
             assert_eq!(p1_mods.len(), 2);
-            assert!(p1_mods.iter().any(|m| matches!(m.effect, ModifierEffect::RevealCard { target_id, viewer_id, .. } if target_id == p1_id && viewer_id == p0_id)));
-            assert!(p1_mods.iter().any(|m| matches!(m.effect, ModifierEffect::PotMultiplier { .. })));
+            assert!(p1_mods.iter().any(|m| {
+                m.id == format!("modifier-reveal_card-{}-0-{}-0", p1_id, p0_id)
+                    && m.description.contains(&format!("[[player:{}]]", p0_id))
+            }));
+            assert!(p1_mods.iter().any(|m| m.id.starts_with("modifier-pot_multiplier-")));
 
             let p2_mods = crate::api::view_game_state(&game, p2_id).modifiers;
             assert_eq!(p2_mods.len(), 1);
-            assert!(matches!(p2_mods[0].effect, ModifierEffect::PotMultiplier { .. }));
+            assert!(p2_mods[0].id.starts_with("modifier-pot_multiplier-"));
         }
 
         #[test]
@@ -1735,6 +1820,7 @@ mod tests {
                             card: held,
                             target_id: None,
                             card_index: None,
+                            slot_index: None,
                         },
                     );
                     assert_eq!(play_res.unwrap_err(), GameError::HeldCardNotUsable);
@@ -1764,9 +1850,9 @@ mod tests {
             let p0_id = game.get_current_turn_player_id();
             let p0_idx = game.get_player_index(p0_id).unwrap();
 
-            let base = game.base_sapling_payout();
-            let dec1 = game.sapling_decrease_per_hand();
-            let min1 = game.min_sapling_payout();
+            let base = crate::special::base_sapling_payout(&game);
+            let dec1 = crate::special::sapling_decrease_per_hand(&game);
+            let min1 = crate::special::min_sapling_payout(&game);
             assert!(base > min1 && dec1 > 0 && min1 > 0);
 
             game.players[p0_idx].special_cards.push(SpecialCard::ChipSapling);
@@ -1776,31 +1862,32 @@ mod tests {
             let chips_0 = game.players[p0_idx].chips;
             game.end_hand(&mut events);
             assert_eq!(game.players[p0_idx].chips, chips_0 + base);
-            let t0_h1 = Game::SAPLING_INITIAL_TENTHS - Game::SAPLING_DECAY_TENTHS;
-            assert_eq!(game.players[p0_idx].sapling_multipliers_tenths, vec![t0_h1]);
-            let expected_h1 = game.sapling_payout_for_tenths(t0_h1);
+            let t0_h1 = SAPLING_INITIAL_TENTHS - SAPLING_DECAY_TENTHS;
+            assert_eq!(game.special.sapling_tenths(p0_id), &[t0_h1]);
+            let expected_h1 = crate::special::sapling_payout_for_tenths(&game, t0_h1);
             assert_eq!(expected_h1, base - dec1);
-            assert_eq!(
-                crate::api::view_game_state(&game, p0_id).players[p0_idx].sapling_payouts,
-                vec![expected_h1]
-            );
+            assert!(matches!(
+                &crate::api::view_game_state(&game, p0_id).players[p0_idx].special_cards[0],
+                crate::api::CardView::Visible { value, description: Some(desc) }
+                    if value == "chip_sapling" && desc.contains(&format!("Grants +{} chips", expected_h1))
+            ));
 
             // Hand 2 end: pays decayed amount, decays again
             let chips_1 = game.players[p0_idx].chips;
             game.end_hand(&mut events);
             assert_eq!(game.players[p0_idx].chips, chips_1 + expected_h1);
-            let t0_h2 = t0_h1 - Game::SAPLING_DECAY_TENTHS;
-            assert_eq!(game.players[p0_idx].sapling_multipliers_tenths, vec![t0_h2]);
-            let expected_h2 = game.sapling_payout_for_tenths(t0_h2);
+            let t0_h2 = t0_h1 - SAPLING_DECAY_TENTHS;
+            assert_eq!(game.special.sapling_tenths(p0_id), &[t0_h2]);
+            let expected_h2 = crate::special::sapling_payout_for_tenths(&game, t0_h2);
 
             // Add a second fresh sapling: payouts stack additively, each decays independently
             game.players[p0_idx].special_cards.push(SpecialCard::ChipSapling);
             let chips_2 = game.players[p0_idx].chips;
             game.end_hand(&mut events);
             assert_eq!(game.players[p0_idx].chips, chips_2 + expected_h2 + base);
-            let t0_h3 = t0_h2 - Game::SAPLING_DECAY_TENTHS;
-            let t1_h3 = Game::SAPLING_INITIAL_TENTHS - Game::SAPLING_DECAY_TENTHS;
-            assert_eq!(game.players[p0_idx].sapling_multipliers_tenths, vec![t0_h3, t1_h3]);
+            let t0_h3 = t0_h2 - SAPLING_DECAY_TENTHS;
+            let t1_h3 = SAPLING_INITIAL_TENTHS - SAPLING_DECAY_TENTHS;
+            assert_eq!(game.special.sapling_tenths(p0_id), &[t0_h3, t1_h3]);
 
             // AnteUp scales existing, decayed, and minimum payouts proportionally
             game.start_new_hand(&mut events);
@@ -1813,33 +1900,34 @@ mod tests {
                     card: SpecialCard::AnteUp,
                     target_id: None,
                     card_index: None,
+                    slot_index: None,
                 },
             )
             .unwrap();
-            let dec2 = game.sapling_decrease_per_hand();
-            let min2 = game.min_sapling_payout();
+            let dec2 = crate::special::sapling_decrease_per_hand(&game);
+            let min2 = crate::special::min_sapling_payout(&game);
             assert!(dec2 > dec1 && min2 > min1, "AnteUp should scale sapling decay and floor");
-            let pay0_before_ante_end = game.sapling_payout_for_tenths(t0_h3);
-            let pay1_before_ante_end = game.sapling_payout_for_tenths(t1_h3);
+            let pay0_before_ante_end = crate::special::sapling_payout_for_tenths(&game, t0_h3);
+            let pay1_before_ante_end = crate::special::sapling_payout_for_tenths(&game, t1_h3);
             let chips_3 = game.players[p0_idx].chips;
             game.end_hand(&mut events);
             assert_eq!(
                 game.players[p0_idx].chips,
                 chips_3 + pay0_before_ante_end + pay1_before_ante_end
             );
-            let t0_h4 = t0_h3 - Game::SAPLING_DECAY_TENTHS;
-            let t1_h4 = t1_h3 - Game::SAPLING_DECAY_TENTHS;
-            assert_eq!(game.players[p0_idx].sapling_multipliers_tenths, vec![t0_h4, t1_h4]);
+            let t0_h4 = t0_h3 - SAPLING_DECAY_TENTHS;
+            let t1_h4 = t1_h3 - SAPLING_DECAY_TENTHS;
+            assert_eq!(game.special.sapling_tenths(p0_id), &[t0_h4, t1_h4]);
 
             // New sapling obtained under higher ante initializes to SAPLING_INITIAL_TENTHS
             game.ctx.special_card_limit = 6;
-            let base_high_ante = game.base_sapling_payout();
+            let base_high_ante = crate::special::base_sapling_payout(&game);
             give_special_card(SpecialCard::ChipSapling, 1, true, p0_id, &mut game, &mut events).unwrap();
             assert_eq!(
-                game.players[p0_idx].sapling_multipliers_tenths,
-                vec![t0_h4, t1_h4, Game::SAPLING_INITIAL_TENTHS]
+                game.special.sapling_tenths(p0_id),
+                &[t0_h4, t1_h4, SAPLING_INITIAL_TENTHS]
             );
-            let expected_s1_h4 = game.sapling_payout_for_tenths(t1_h4);
+            let expected_s1_h4 = crate::special::sapling_payout_for_tenths(&game, t1_h4);
 
             // Discard the first sapling (at index 0): only remaining saplings stay
             game.start_new_hand(&mut events);
@@ -1860,54 +1948,60 @@ mod tests {
             )
             .unwrap();
             assert_eq!(
-                game.players[p0_idx].sapling_multipliers_tenths,
-                vec![t1_h4, Game::SAPLING_INITIAL_TENTHS]
+                game.special.sapling_tenths(p0_id),
+                &[t1_h4, SAPLING_INITIAL_TENTHS]
             );
-            assert_eq!(
-                crate::api::view_game_state(&game, p0_id).players[p0_idx].sapling_payouts,
-                vec![expected_s1_h4, base_high_ante]
-            );
+            let sapling_view_after_discard = crate::api::view_game_state(&game, p0_id);
+            let sapling_descs: Vec<&str> = sapling_view_after_discard.players[p0_idx]
+                .special_cards
+                .iter()
+                .filter_map(|c| match c {
+                    crate::api::CardView::Visible { value, description: Some(desc) } if value == "chip_sapling" => Some(desc.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(sapling_descs.len(), 2);
+            assert!(sapling_descs[0].contains(&format!("Grants +{} chips", expected_s1_h4)));
+            assert!(sapling_descs[1].contains(&format!("Grants +{} chips", base_high_ante)));
 
-            // Opponent view must not leak sapling_payouts
+            // Opponent view must not leak sapling payouts or card descriptions
             let p1_id = game.players[1 - p0_idx].id;
-            assert!(crate::api::view_game_state(&game, p1_id).players[p0_idx].sapling_payouts.is_empty());
+            assert!(crate::api::view_game_state(&game, p1_id).players[p0_idx].special_cards.iter().all(|c| matches!(c, crate::api::CardView::Hidden)));
 
             // Decay all the way down to the minimum floor (0.2x) and verify it never drops below
             let mut floor_game = started_game();
             let f0_id = floor_game.get_current_turn_player_id();
             let f0_idx = floor_game.get_player_index(f0_id).unwrap();
-            let f_min = floor_game.min_sapling_payout();
+            let f_min = crate::special::min_sapling_payout(&floor_game);
             floor_game.players[f0_idx].special_cards.push(SpecialCard::ChipSapling);
             let mut f_events = Vec::new();
-            let steps_to_floor = ((Game::SAPLING_INITIAL_TENTHS - Game::SAPLING_MIN_TENTHS)
-                / Game::SAPLING_DECAY_TENTHS) as usize;
+            let steps_to_floor = ((SAPLING_INITIAL_TENTHS - SAPLING_MIN_TENTHS) / SAPLING_DECAY_TENTHS) as usize;
             for step in 0..=steps_to_floor {
-                let expected_t = (Game::SAPLING_INITIAL_TENTHS - (step as u32) * Game::SAPLING_DECAY_TENTHS)
-                    .max(Game::SAPLING_MIN_TENTHS);
-                let expected_pay = floor_game.sapling_payout_for_tenths(expected_t);
+                let expected_t = (SAPLING_INITIAL_TENTHS - (step as u32) * SAPLING_DECAY_TENTHS)
+                    .max(SAPLING_MIN_TENTHS);
+                let expected_pay = crate::special::sapling_payout_for_tenths(&floor_game, expected_t);
                 let before = floor_game.players[f0_idx].chips;
                 floor_game.end_hand(&mut f_events);
                 assert_eq!(floor_game.players[f0_idx].chips, before + expected_pay);
             }
-            assert_eq!(floor_game.players[f0_idx].sapling_multipliers_tenths, vec![Game::SAPLING_MIN_TENTHS]);
+            assert_eq!(floor_game.special.sapling_tenths(f0_id), &[SAPLING_MIN_TENTHS]);
 
-            // At the floor, HeldChipSapling reports decrease_per_hand == 0 and subsequent hands keep paying min
+            // At the floor, held ChipSapling modifier reports (minimum) and subsequent hands keep paying min
             let floor_view = crate::api::view_game_state(&floor_game, f0_id);
-            let held_floor = floor_view.modifiers.iter().find_map(|m| match m.effect {
-                ModifierEffect::HeldChipSapling { player_id, chips, decrease_per_hand, min_chips }
-                    if player_id == f0_id =>
-                {
-                    Some((chips, decrease_per_hand, min_chips))
-                }
-                _ => None,
-            });
-            assert_eq!(held_floor, Some((f_min, 0, f_min)));
+            let held_floor = floor_view
+                .modifiers
+                .iter()
+                .find(|m| m.id == "modifier-held_chip_sapling-0")
+                .expect("ChipSapling held modifier should be visible");
+            assert_eq!(held_floor.name, format!("Chip Sapling (+{} chips)", f_min));
+            assert!(held_floor.description.contains("(minimum)"));
+            assert!(held_floor.is_held);
 
             for _ in 0..3 {
                 let before = floor_game.players[f0_idx].chips;
                 floor_game.end_hand(&mut f_events);
                 assert_eq!(floor_game.players[f0_idx].chips, before + f_min);
-                assert_eq!(floor_game.players[f0_idx].sapling_multipliers_tenths, vec![Game::SAPLING_MIN_TENTHS]);
+                assert_eq!(floor_game.special.sapling_tenths(f0_id), &[SAPLING_MIN_TENTHS]);
             }
         }
 
@@ -1921,10 +2015,10 @@ mod tests {
 
             // 1 vs 2 IncomeBoosts stack additively
             game.players[p0_idx].special_cards = vec![SpecialCard::IncomeBoost];
-            let delta1 = game.apply_income_boost(p0_idx, 1000) - 1000;
+            let delta1 = crate::special::apply_chip_gain_multiplier(&game, p0_idx, 1000) - 1000;
             assert!(delta1 > 0);
             game.players[p0_idx].special_cards.push(SpecialCard::IncomeBoost);
-            let delta2 = game.apply_income_boost(p0_idx, 1000) - 1000;
+            let delta2 = crate::special::apply_chip_gain_multiplier(&game, p0_idx, 1000) - 1000;
             assert!((delta2 - 2 * delta1).abs() <= 1, "IncomeBoost should stack additively ({delta1} vs {delta2})");
 
             // Baseline ChipBoost without IncomeBoost vs with 2 IncomeBoosts
@@ -1933,7 +2027,7 @@ mod tests {
             let b0_idx = base_game.get_player_index(b0_id).unwrap();
             base_game.players[b0_idx].special_cards = vec![SpecialCard::ChipBoost];
             let b_before = base_game.players[b0_idx].chips;
-            base_game.player_move(b0_id, PlaySpecial { card: SpecialCard::ChipBoost, target_id: None, card_index: None }).unwrap();
+            base_game.player_move(b0_id, PlaySpecial { card: SpecialCard::ChipBoost, target_id: None, card_index: None, slot_index: None }).unwrap();
             let base_cb_gain = base_game.players[b0_idx].chips - b_before;
 
             game.players[p0_idx].special_cards = vec![
@@ -1948,11 +2042,12 @@ mod tests {
                     card: SpecialCard::ChipBoost,
                     target_id: None,
                     card_index: None,
+                    slot_index: None,
                 },
             )
             .unwrap();
             let boosted_cb_gain = game.players[p0_idx].chips - chips_before_cb;
-            assert_eq!(boosted_cb_gain, game.apply_income_boost(p0_idx, base_cb_gain));
+            assert_eq!(boosted_cb_gain, crate::special::apply_chip_gain_multiplier(&game, p0_idx, base_cb_gain));
             assert!(boosted_cb_gain > base_cb_gain);
 
             // Pot payout on opponent fold gets IncomeBoost too
@@ -1961,7 +2056,7 @@ mod tests {
             let spent_by_raise = chips_before_raise - game.players[p0_idx].chips;
             let pot_after_raise = game.round_pool;
             game.player_move(p1_id, Fold).unwrap();
-            let expected_payout = game.apply_income_boost(p0_idx, pot_after_raise);
+            let expected_payout = crate::special::apply_chip_gain_multiplier(&game, p0_idx, pot_after_raise);
             assert!(expected_payout > pot_after_raise);
             assert_eq!(
                 game.players[p0_idx].chips,
@@ -1989,6 +2084,7 @@ mod tests {
                         card: SpecialCard::WithdrawBet,
                         target_id: None,
                         card_index: None,
+                        slot_index: None,
                     },
                 )
                 .unwrap();
@@ -2054,7 +2150,13 @@ mod tests {
                     assert_eq!(game.players[0].special_cards[2], SpecialCard::DrawHeart);
                     assert!(events.iter().any(|e| {
                         e.actor_id == Some(game.players[0].id)
-                            && matches!(e.action, crate::MoveAction::DealSpecial { count: 1 })
+                            && matches!(
+                                e.action,
+                                crate::MoveAction::DealSpecial {
+                                    count: 1,
+                                    source_slot: Some(0),
+                                }
+                            )
                     }));
                     common_hits += 1;
                 }
@@ -2124,9 +2226,9 @@ mod tests {
             let p1_id = game.players[1].id;
 
             // Default multipliers and draft size
-            let base_draft = game.player_winner_draft_size(p0_id);
-            assert!((game.player_luck_multiplier(p0_id) - 1.0).abs() < 1e-6);
-            assert!((game.player_held_weight_multiplier(p0_id) - 1.0).abs() < 1e-6);
+            let base_draft = crate::special::player_winner_draft_size(&game, p0_id);
+            assert!((crate::special::player_luck_multiplier(&game, p0_id) - 1.0).abs() < 1e-6);
+            assert!((crate::special::player_held_weight_multiplier(&game, p0_id) - 1.0).abs() < 1e-6);
 
             // Single copy increases multipliers and draft size
             game.ctx.special_card_limit = 8;
@@ -2135,9 +2237,9 @@ mod tests {
                 SpecialCard::Overdrafter,
                 SpecialCard::PermanentMagnet,
             ];
-            let luck_1 = game.player_luck_multiplier(p0_id);
-            let mag_1 = game.player_held_weight_multiplier(p0_id);
-            let draft_1 = game.player_winner_draft_size(p0_id);
+            let luck_1 = crate::special::player_luck_multiplier(&game, p0_id);
+            let mag_1 = crate::special::player_held_weight_multiplier(&game, p0_id);
+            let draft_1 = crate::special::player_winner_draft_size(&game, p0_id);
             assert!(luck_1 > 1.0);
             assert!(mag_1 > 1.0);
             assert!(draft_1 > base_draft);
@@ -2148,9 +2250,9 @@ mod tests {
                 SpecialCard::Overdrafter,
                 SpecialCard::PermanentMagnet,
             ]);
-            let luck_2 = game.player_luck_multiplier(p0_id);
-            let mag_2 = game.player_held_weight_multiplier(p0_id);
-            let draft_2 = game.player_winner_draft_size(p0_id);
+            let luck_2 = crate::special::player_luck_multiplier(&game, p0_id);
+            let mag_2 = crate::special::player_held_weight_multiplier(&game, p0_id);
+            let draft_2 = crate::special::player_winner_draft_size(&game, p0_id);
             assert!(((luck_2 - 1.0) - 2.0 * (luck_1 - 1.0)).abs() < 1e-6);
             assert!(((mag_2 - 1.0) - 2.0 * (mag_1 - 1.0)).abs() < 1e-6);
             assert_eq!(draft_2 - base_draft, 2 * (draft_1 - base_draft));
@@ -2327,24 +2429,18 @@ mod tests {
             assert!((six_p.draft_pot_factor(2000) - 1.0).abs() < 1e-9);
             assert!((two_p.draft_pot_factor(500) - six_p.draft_pot_factor(500)).abs() < 1e-9);
 
-            // PermanentMagnet multiplier matches HeldPermanentMagnet.bonus_percent (+75% per copy)
+            // PermanentMagnet multiplier matches held_permanent_magnet bonus percent (+75% per copy)
             let p0_id = two_p.players[0].id;
             two_p.players[0].special_cards = vec![SpecialCard::PermanentMagnet];
             let view = crate::api::view_game_state(&two_p, p0_id);
-            let mod_pct = view
+            let mag_mod = view
                 .modifiers
                 .iter()
-                .find_map(|m| match m.effect {
-                    ModifierEffect::HeldPermanentMagnet { player_id, bonus_percent }
-                        if player_id == p0_id =>
-                    {
-                        Some(bonus_percent)
-                    }
-                    _ => None,
-                })
+                .find(|m| m.id == "modifier-held_permanent_magnet-0")
                 .unwrap();
+            assert_eq!(mag_mod.name, "Permanent Magnet (+75%)");
             assert!(
-                (two_p.player_held_weight_multiplier(p0_id) - (1.0 + (mod_pct as f64) / 100.0)).abs() < 1e-9
+                (crate::special::player_held_weight_multiplier(&two_p, p0_id) - 1.75).abs() < 1e-9
             );
         }
 
@@ -2360,188 +2456,89 @@ mod tests {
                 .filter(|c| c.is_held())
                 .collect();
             game.players[0].special_cards = one_of_each.clone();
-            game.players[0].vending_stock = 3;
-            game.sync_player_sapling_payouts(0);
+            game.special.set_vending_stock(p0_id, 3);
+            crate::special::sync_player_sapling_payouts(&mut game, 0);
 
             let p0_view_1 = crate::api::view_game_state(&game, p0_id);
             let p1_view_1 = crate::api::view_game_state(&game, p1_id);
 
-            let is_held_mod = |m: &Modifier| {
-                matches!(
-                    m.effect,
-                    ModifierEffect::HeldChipSapling { .. }
-                        | ModifierEffect::HeldIncomeBoost { .. }
-                        | ModifierEffect::HeldCowboyHat { .. }
-                        | ModifierEffect::HeldPhotocopier { .. }
-                        | ModifierEffect::HeldFiveLeafClover { .. }
-                        | ModifierEffect::HeldOverdrafter { .. }
-                        | ModifierEffect::HeldPermanentMagnet { .. }
-                        | ModifierEffect::HeldSpecialRefunder { .. }
-                        | ModifierEffect::HeldElectromagnet { .. }
-                        | ModifierEffect::HeldRecycler { .. }
-                        | ModifierEffect::HeldScavengerArm { .. }
-                )
-            };
-
             assert!(
-                !p1_view_1.modifiers.iter().any(is_held_mod),
-                "Opponent must not see any Held* side-effect modifiers"
+                !p1_view_1.modifiers.iter().any(|m| m.is_held || m.id.starts_with("modifier-held_")),
+                "Opponent must not see any held side-effect modifiers"
             );
 
-            let (mut sapling_1, mut sapling_dec_1, mut sapling_min_1) = (0, 0, 0);
-            let mut income_1 = 0;
-            let mut hat_1 = 0;
-            let mut photo_1 = 0;
-            let mut clover_1 = 0;
-            let mut over_1 = 0;
-            let mut magnet_1 = 0;
-            let mut refunder_1 = 0.0;
-            let (mut em_1, mut em_discard_1) = (0, 0);
-            let mut recycler_1 = 0;
-            let (mut scav_opts_1, mut scav_luck_1) = (0, 0);
+            let base_sapling = crate::special::base_sapling_payout(&game);
+            let hat_single = crate::special::cowboy_hat_payout(&game);
+            let scav_opts_1 = crate::special::player_scavenger_draft_size(&game, p0_id);
+            let scav_luck_1 = (crate::special::player_scavenger_draft_luck_multiplier(&game, p0_id) * 100.0).round() as usize;
 
-            for m in &p0_view_1.modifiers {
-                match m.effect {
-                    ModifierEffect::HeldChipSapling { player_id, chips, decrease_per_hand, min_chips }
-                        if player_id == p0_id =>
-                    {
-                        sapling_1 = chips;
-                        sapling_dec_1 = decrease_per_hand;
-                        sapling_min_1 = min_chips;
-                    }
-                    ModifierEffect::HeldIncomeBoost { player_id, bonus_percent } if player_id == p0_id => {
-                        income_1 = bonus_percent;
-                    }
-                    ModifierEffect::HeldCowboyHat { player_id, chips } if player_id == p0_id => {
-                        hat_1 = chips;
-                    }
-                    ModifierEffect::HeldPhotocopier { player_id, count } if player_id == p0_id => {
-                        photo_1 = count;
-                    }
-                    ModifierEffect::HeldFiveLeafClover { player_id, bonus_percent } if player_id == p0_id => {
-                        clover_1 = bonus_percent;
-                    }
-                    ModifierEffect::HeldOverdrafter { player_id, extra_options } if player_id == p0_id => {
-                        over_1 = extra_options;
-                    }
-                    ModifierEffect::HeldPermanentMagnet { player_id, bonus_percent } if player_id == p0_id => {
-                        magnet_1 = bonus_percent;
-                    }
-                    ModifierEffect::HeldSpecialRefunder { player_id, chance } if player_id == p0_id => {
-                        refunder_1 = chance;
-                    }
-                    ModifierEffect::HeldElectromagnet { player_id, bonus_percent, discard_bonus_percent, is_active } if player_id == p0_id => {
-                        assert!(!is_active);
-                        em_1 = bonus_percent;
-                        em_discard_1 = discard_bonus_percent;
-                    }
-                    ModifierEffect::HeldRecycler { player_id, cards_per_discard, used_this_hand } if player_id == p0_id => {
-                        assert!(!used_this_hand);
-                        recycler_1 = cards_per_discard;
-                    }
-                    ModifierEffect::HeldScavengerArm { player_id, options, luck_percent } if player_id == p0_id => {
-                        scav_opts_1 = options;
-                        scav_luck_1 = luck_percent;
-                    }
-                    _ => {}
-                }
-            }
+            let find_mod = |view: &crate::api::GameState, id: &str| -> crate::special::ActiveModifierView {
+                view.modifiers
+                    .iter()
+                    .find(|m| m.id == id)
+                    .unwrap_or_else(|| panic!("Missing modifier {}", id))
+                    .clone()
+            };
 
-            assert_eq!(sapling_1, game.base_sapling_payout());
-            assert_eq!(sapling_dec_1, game.sapling_decrease_per_hand());
-            assert_eq!(sapling_min_1, game.min_sapling_payout());
-            assert!(income_1 > 0);
-            assert_eq!(hat_1, game.cowboy_hat_payout());
-            assert!(photo_1 > 0);
-            assert!(clover_1 > 0);
-            assert!(over_1 > 0);
-            assert!(magnet_1 > 0);
-            assert!(refunder_1 > 0.0 && refunder_1 < 1.0);
-            assert!(em_1 > 0 && em_discard_1 > 0);
-            assert!(recycler_1 > 0);
-            assert_eq!(scav_opts_1, game.player_scavenger_draft_size(p0_id));
-            assert_eq!(scav_luck_1, (game.player_scavenger_draft_luck_multiplier(p0_id) * 100.0).round() as usize);
+            let m_sap_1 = find_mod(&p0_view_1, "modifier-held_chip_sapling-0");
+            assert_eq!(m_sap_1.name, format!("Chip Sapling (+{} chips)", base_sapling));
+            assert!(m_sap_1.is_held);
+            let m_inc_1 = find_mod(&p0_view_1, "modifier-held_income_boost-0");
+            assert_eq!(m_inc_1.name, "Income Boost (+5%)");
+            let m_hat_1 = find_mod(&p0_view_1, "modifier-held_cowboy_hat-0");
+            assert_eq!(m_hat_1.name, format!("Cowboy Hat (+{} chips)", hat_single));
+            let m_clv_1 = find_mod(&p0_view_1, "modifier-held_five_leaf_clover-0");
+            assert_eq!(m_clv_1.name, "5 Leaf Clover (+25%)");
+            let m_ovd_1 = find_mod(&p0_view_1, "modifier-held_overdrafter-0");
+            assert_eq!(m_ovd_1.name, "Overdrafter (+2)");
+            let m_mag_1 = find_mod(&p0_view_1, "modifier-held_permanent_magnet-0");
+            assert_eq!(m_mag_1.name, "Permanent Magnet (+75%)");
+            let m_ref_1 = find_mod(&p0_view_1, "modifier-held_special_refunder-0");
+            let pct_1 = (special_refunder_chance(1) * 100.0).round() as usize;
+            assert_eq!(m_ref_1.name, format!("Special Refunder ({}%)", pct_1));
+            let m_em_1 = find_mod(&p0_view_1, "modifier-held_electromagnet-0");
+            assert_eq!(m_em_1.name, "Electromagnet (+10%)");
+            assert_eq!(m_em_1.icon, "electromagnet");
+            let m_scav_1 = find_mod(&p0_view_1, "modifier-held_scavenger_arm-0");
+            assert_eq!(
+                m_scav_1.description,
+                format!("When losing a showdown, draft from {} special cards at {}% luck", scav_opts_1, scav_luck_1)
+            );
 
             // Second copy stacks additively or multiplicatively in modifier outputs
             game.players[0].special_cards.extend(one_of_each);
-            game.sync_player_sapling_payouts(0);
+            crate::special::sync_player_sapling_payouts(&mut game, 0);
             let p0_view_2 = crate::api::view_game_state(&game, p0_id);
 
-            let (mut sapling_2, mut sapling_dec_2, mut sapling_min_2) = (0, 0, 0);
-            let mut income_2 = 0;
-            let mut hat_2 = 0;
-            let mut photo_2 = 0;
-            let mut clover_2 = 0;
-            let mut over_2 = 0;
-            let mut magnet_2 = 0;
-            let mut refunder_2 = 0.0;
-            let (mut em_2, mut em_discard_2) = (0, 0);
-            let mut recycler_2 = 0;
-            let (mut scav_opts_2, mut scav_luck_2) = (0, 0);
+            let scav_opts_2 = crate::special::player_scavenger_draft_size(&game, p0_id);
+            let scav_luck_2 = (crate::special::player_scavenger_draft_luck_multiplier(&game, p0_id) * 100.0).round() as usize;
 
-            for m in &p0_view_2.modifiers {
-                match m.effect {
-                    ModifierEffect::HeldChipSapling { player_id, chips, decrease_per_hand, min_chips }
-                        if player_id == p0_id =>
-                    {
-                        sapling_2 = chips;
-                        sapling_dec_2 = decrease_per_hand;
-                        sapling_min_2 = min_chips;
-                    }
-                    ModifierEffect::HeldIncomeBoost { player_id, bonus_percent } if player_id == p0_id => {
-                        income_2 = bonus_percent;
-                    }
-                    ModifierEffect::HeldCowboyHat { player_id, chips } if player_id == p0_id => {
-                        hat_2 = chips;
-                    }
-                    ModifierEffect::HeldPhotocopier { player_id, count } if player_id == p0_id => {
-                        photo_2 = count;
-                    }
-                    ModifierEffect::HeldFiveLeafClover { player_id, bonus_percent } if player_id == p0_id => {
-                        clover_2 = bonus_percent;
-                    }
-                    ModifierEffect::HeldOverdrafter { player_id, extra_options } if player_id == p0_id => {
-                        over_2 = extra_options;
-                    }
-                    ModifierEffect::HeldPermanentMagnet { player_id, bonus_percent } if player_id == p0_id => {
-                        magnet_2 = bonus_percent;
-                    }
-                    ModifierEffect::HeldSpecialRefunder { player_id, chance } if player_id == p0_id => {
-                        refunder_2 = chance;
-                    }
-                    ModifierEffect::HeldElectromagnet { player_id, bonus_percent, discard_bonus_percent, is_active } if player_id == p0_id => {
-                        assert!(!is_active);
-                        em_2 = bonus_percent;
-                        em_discard_2 = discard_bonus_percent;
-                    }
-                    ModifierEffect::HeldRecycler { player_id, cards_per_discard, .. } if player_id == p0_id => {
-                        recycler_2 = cards_per_discard;
-                    }
-                    ModifierEffect::HeldScavengerArm { player_id, options, luck_percent } if player_id == p0_id => {
-                        scav_opts_2 = options;
-                        scav_luck_2 = luck_percent;
-                    }
-                    _ => {}
-                }
-            }
-
-            assert_eq!(sapling_2, 2 * sapling_1);
-            assert_eq!(sapling_dec_2, 2 * sapling_dec_1);
-            assert_eq!(sapling_min_2, 2 * sapling_min_1);
-            assert_eq!(income_2, 2 * income_1);
-            assert_eq!(hat_2, 2 * hat_1);
-            assert_eq!(clover_2, 2 * clover_1);
-            assert_eq!(over_2, 2 * over_1);
-            assert_eq!(magnet_2, 2 * magnet_1);
-            assert_eq!(em_2, 2 * em_1);
-            assert_eq!(em_discard_2, 2 * em_discard_1);
-            assert_eq!(recycler_2, 2 * recycler_1);
-            assert_eq!(photo_2, 2 * photo_1);
-            assert!(refunder_2 > refunder_1 && refunder_2 < refunder_1 * 2.0);
-            assert_eq!(scav_opts_2, game.player_scavenger_draft_size(p0_id));
-            assert_eq!(scav_luck_2, (game.player_scavenger_draft_luck_multiplier(p0_id) * 100.0).round() as usize);
+            assert_eq!(
+                find_mod(&p0_view_2, "modifier-held_chip_sapling-0").name,
+                format!("Chip Sapling (+{} chips)", 2 * base_sapling)
+            );
+            assert_eq!(find_mod(&p0_view_2, "modifier-held_income_boost-0").name, "Income Boost (+10%)");
+            assert_eq!(
+                find_mod(&p0_view_2, "modifier-held_cowboy_hat-0").name,
+                format!("Cowboy Hat (+{} chips)", 2 * hat_single)
+            );
+            assert_eq!(find_mod(&p0_view_2, "modifier-held_five_leaf_clover-0").name, "5 Leaf Clover (+50%)");
+            assert_eq!(find_mod(&p0_view_2, "modifier-held_overdrafter-0").name, "Overdrafter (+4)");
+            assert_eq!(find_mod(&p0_view_2, "modifier-held_permanent_magnet-0").name, "Permanent Magnet (+150%)");
+            let pct_2 = (special_refunder_chance(2) * 100.0).round() as usize;
+            assert_eq!(find_mod(&p0_view_2, "modifier-held_special_refunder-0").name, format!("Special Refunder ({}%)", pct_2));
+            assert!(pct_2 > pct_1 && pct_2 < pct_1 * 2);
+            assert_eq!(find_mod(&p0_view_2, "modifier-held_electromagnet-0").name, "Electromagnet (+20%)");
+            assert_eq!(
+                find_mod(&p0_view_2, "modifier-held_scavenger_arm-0").description,
+                format!("When losing a showdown, draft from {} special cards at {}% luck", scav_opts_2, scav_luck_2)
+            );
             assert!(scav_opts_2 > scav_opts_1);
             assert!(scav_luck_2 > scav_luck_1);
+
+            // Photocopier and Recycler produce no active modifiers
+            game.players[0].special_cards = vec![SpecialCard::Photocopier, SpecialCard::Recycler];
+            assert!(crate::api::view_game_state(&game, p0_id).modifiers.is_empty());
         }
 
         #[test]
@@ -2554,20 +2551,20 @@ mod tests {
 
             // Receiving VendingMachine starts stock at 1 and does not create an active modifier
             give_special_card(SpecialCard::VendingMachine, 1, false, p0_id, &mut game, &mut events).unwrap();
-            assert_eq!(game.players[p0_idx].vending_stock, 1);
+            assert_eq!(game.special.vending_stock(p0_id), 1);
             assert!(game.player_has_usable_specials(&game.players[p0_idx]));
             assert!(crate::api::view_game_state(&game, p0_id).modifiers.is_empty());
 
             // Accumulates uncapped across hands and scales restock rate with additional copies
             game.end_hand(&mut events);
             game.start_new_hand(&mut events);
-            assert_eq!(game.players[p0_idx].vending_stock, 2);
+            assert_eq!(game.special.vending_stock(p0_id), 2);
 
             give_special_card(SpecialCard::VendingMachine, 1, false, p0_id, &mut game, &mut events).unwrap();
-            assert_eq!(game.players[p0_idx].vending_stock, 3);
+            assert_eq!(game.special.vending_stock(p0_id), 3);
             game.end_hand(&mut events);
             game.start_new_hand(&mut events);
-            assert_eq!(game.players[p0_idx].vending_stock, 5);
+            assert_eq!(game.special.vending_stock(p0_id), 5);
 
             // Discarding one copy keeps existing stock and lowers restock rate back to 1 per hand
             let turn_id = game.get_current_turn_player_id();
@@ -2581,10 +2578,10 @@ mod tests {
                 .position(|&c| c == SpecialCard::VendingMachine)
                 .unwrap();
             game.player_move(p0_id, crate::Action::DiscardSpecial { card_index: disc_idx }).unwrap();
-            assert_eq!(game.players[p0_idx].vending_stock, 5);
+            assert_eq!(game.special.vending_stock(p0_id), 5);
             game.end_hand(&mut events);
             game.start_new_hand(&mut events);
-            assert_eq!(game.players[p0_idx].vending_stock, 6);
+            assert_eq!(game.special.vending_stock(p0_id), 6);
 
             // Ensure p0 has SpecialRefunder to confirm VendingMachine usage does NOT trigger SpecialRefunder or CardMimic
             game.players[p0_idx].special_cards.push(SpecialCard::SpecialRefunder);
@@ -2595,9 +2592,14 @@ mod tests {
             assert_eq!(game.get_current_turn_player_id(), p0_id);
 
             let chips_before = game.players[p0_idx].chips;
-            let cost = game.vending_machine_cost();
+            let cost = crate::special::vending_machine_cost(&game);
             let cards_before = game.players[p0_idx].special_cards.len();
-            let stock_before = game.players[p0_idx].vending_stock;
+            let stock_before = game.special.vending_stock(p0_id);
+            let vending_slot = game.players[p0_idx]
+                .special_cards
+                .iter()
+                .position(|&c| c == SpecialCard::VendingMachine)
+                .unwrap();
 
             let use_events = game
                 .player_move(
@@ -2606,6 +2608,7 @@ mod tests {
                         card: SpecialCard::VendingMachine,
                         target_id: None,
                         card_index: None,
+                        slot_index: None,
                     },
                 )
                 .unwrap();
@@ -2621,27 +2624,78 @@ mod tests {
                 .position(|e| {
                     e.actor_id == Some(p0_id)
                         && !e.private
-                        && matches!(e.action, crate::MoveAction::LoseChips { amount } if amount == cost)
+                        && matches!(
+                            e.action,
+                            crate::MoveAction::LoseChips {
+                                amount,
+                                target_slot: Some(slot),
+                            } if amount == cost && slot == vending_slot
+                        )
                 })
-                .expect("VendingMachine use should emit public LoseChips event for cost");
+                .expect("VendingMachine use should emit public LoseChips event with target_slot");
             let deal_idx = use_events
                 .iter()
                 .position(|e| {
                     e.actor_id == Some(p0_id)
-                        && matches!(e.action, crate::MoveAction::DealSpecial { count: 1 })
+                        && matches!(
+                            e.action,
+                            crate::MoveAction::DealSpecial {
+                                count: 1,
+                                source_slot: Some(slot),
+                            } if slot == vending_slot
+                        )
                 })
-                .expect("VendingMachine use should emit DealSpecial event");
+                .expect("VendingMachine use should emit DealSpecial event with source_slot");
             assert!(lose_idx < deal_idx, "LoseChips should precede DealSpecial");
             assert_eq!(
-                serde_json::to_value(&crate::MoveAction::LoseChips { amount: cost }).unwrap(),
+                serde_json::to_value(&crate::MoveAction::LoseChips {
+                    amount: cost,
+                    target_slot: None,
+                })
+                .unwrap(),
                 serde_json::json!({
                     "type": "loseChips",
                     "amount": cost,
                 })
             );
+            assert_eq!(
+                serde_json::to_value(&crate::MoveAction::LoseChips {
+                    amount: cost,
+                    target_slot: Some(vending_slot),
+                })
+                .unwrap(),
+                serde_json::json!({
+                    "type": "loseChips",
+                    "amount": cost,
+                    "targetSlot": vending_slot,
+                })
+            );
+            assert_eq!(
+                serde_json::to_value(&crate::MoveAction::DealSpecial {
+                    count: 1,
+                    source_slot: None,
+                })
+                .unwrap(),
+                serde_json::json!({
+                    "type": "dealSpecial",
+                    "count": 1,
+                })
+            );
+            assert_eq!(
+                serde_json::to_value(&crate::MoveAction::DealSpecial {
+                    count: 1,
+                    source_slot: Some(vending_slot),
+                })
+                .unwrap(),
+                serde_json::json!({
+                    "type": "dealSpecial",
+                    "count": 1,
+                    "sourceSlot": vending_slot,
+                })
+            );
 
             assert_eq!(game.players[p0_idx].chips, chips_before - cost);
-            assert_eq!(game.players[p0_idx].vending_stock, stock_before - 1);
+            assert_eq!(game.special.vending_stock(p0_id), stock_before - 1);
             assert_eq!(game.players[p0_idx].special_cards.len(), cards_before + 1);
             assert!(game.players[p0_idx].special_cards.contains(&SpecialCard::VendingMachine));
             assert!(!game.players[p0_idx].special_cards.last().unwrap().is_held());
@@ -2651,7 +2705,7 @@ mod tests {
             while game.players[p0_idx].special_cards.len() < game.ctx.special_card_limit {
                 game.players[p0_idx].special_cards.push(SpecialCard::ChipBoost);
             }
-            assert!(!game.can_use_vending_machine(p0_idx));
+            assert!(!crate::special::can_use_vending_machine(&game, p0_idx));
             let full_err = game
                 .player_move(
                     p0_id,
@@ -2659,6 +2713,7 @@ mod tests {
                         card: SpecialCard::VendingMachine,
                         target_id: None,
                         card_index: None,
+                        slot_index: None,
                     },
                 )
                 .unwrap_err();
@@ -2671,18 +2726,18 @@ mod tests {
             assert_eq!(
                 game.player_move(
                     p0_id,
-                    PlaySpecial { card: SpecialCard::VendingMachine, target_id: None, card_index: None }
+                    PlaySpecial { card: SpecialCard::VendingMachine, target_id: None, card_index: None, slot_index: None }
                 ).unwrap_err(),
                 GameError::NotEnoughChips
             );
 
             game.players[p0_idx].chips = 500;
-            game.players[p0_idx].vending_stock = 0;
+            game.special.set_vending_stock(p0_id, 0);
             assert!(!game.player_has_usable_specials(&game.players[p0_idx]));
             assert_eq!(
                 game.player_move(
                     p0_id,
-                    PlaySpecial { card: SpecialCard::VendingMachine, target_id: None, card_index: None }
+                    PlaySpecial { card: SpecialCard::VendingMachine, target_id: None, card_index: None, slot_index: None }
                 ).unwrap_err(),
                 GameError::VendingOutOfStock
             );
@@ -2714,6 +2769,7 @@ mod tests {
                         card: SpecialCard::OmniscientEye,
                         target_id: None,
                         card_index: None,
+                        slot_index: None,
                     },
                 )
                 .unwrap();
@@ -2742,6 +2798,7 @@ mod tests {
                     card: SpecialCard::RedrawHand,
                     target_id: None,
                     card_index: None,
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -2766,7 +2823,7 @@ mod tests {
             assert_eq!(game.round, Round::Preflop);
             assert!(game.player_has_usable_specials(&game.players[p0_idx]));
 
-            let bonus = game.draft_star_pot_bonus();
+            let bonus = crate::special::draft_star_pot_bonus(&game);
             assert!(bonus > 0);
             assert!((game.special.draft_luck_multiplier() - 1.0).abs() < 1e-9);
 
@@ -2777,6 +2834,7 @@ mod tests {
                     card: SpecialCard::DraftStar,
                     target_id: None,
                     card_index: None,
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -2789,6 +2847,7 @@ mod tests {
                     card: SpecialCard::DraftStar,
                     target_id: None,
                     card_index: None,
+                    slot_index: None,
                 },
             )
             .unwrap();
@@ -2798,7 +2857,7 @@ mod tests {
             // Publicly visible modifier
             let opp_view = crate::api::view_game_state(&game, p1_id);
             assert!(opp_view.modifiers.iter().any(|m| {
-                matches!(m.effect, ModifierEffect::DraftLuckBoost { bonus_percent: 200 })
+                m.id == "modifier-draft_luck_boost-0" && m.name == "Draft Star (+200%)"
             }));
 
             // Advance to Flop: DraftStar must fail with PreflopOnly
@@ -2814,7 +2873,7 @@ mod tests {
             assert_eq!(
                 game.player_move(
                     flop_actor,
-                    PlaySpecial { card: SpecialCard::DraftStar, target_id: None, card_index: None }
+                    PlaySpecial { card: SpecialCard::DraftStar, target_id: None, card_index: None, slot_index: None }
                 ).unwrap_err(),
                 GameError::PreflopOnly
             );
@@ -2850,17 +2909,17 @@ mod tests {
             assert_eq!(
                 game.player_move(
                     p0_id,
-                    PlaySpecial { card: SpecialCard::CardMimic, target_id: None, card_index: None }
+                    PlaySpecial { card: SpecialCard::CardMimic, target_id: None, card_index: None, slot_index: None }
                 ).unwrap_err(),
                 GameError::NoCardToMimic
             );
 
             // Using active held VendingMachine must NOT populate last_played_consumable
             game.players[p0_idx].special_cards = vec![SpecialCard::VendingMachine];
-            game.players[p0_idx].vending_stock = 1;
+            game.special.set_vending_stock(p0_id, 1);
             game.player_move(
                 p0_id,
-                PlaySpecial { card: SpecialCard::VendingMachine, target_id: None, card_index: None }
+                PlaySpecial { card: SpecialCard::VendingMachine, target_id: None, card_index: None, slot_index: None }
             ).unwrap();
             assert_eq!(game.special.last_played_consumable, None);
 
@@ -2870,12 +2929,12 @@ mod tests {
             game.player_move(p0_id, Call).unwrap();
             game.player_move(
                 p1_id,
-                PlaySpecial { card: SpecialCard::ChipBoost, target_id: None, card_index: None }
+                PlaySpecial { card: SpecialCard::ChipBoost, target_id: None, card_index: None, slot_index: None }
             ).unwrap();
             assert_eq!(game.special.last_played_consumable, Some(SpecialCard::ChipBoost));
             assert_eq!(
-                crate::api::view_game_state(&game, p0_id).modifier_vars.last_played_consumable,
-                Some("chip_boost".to_string())
+                crate::special::describe_card_in_draft(&game, SpecialCard::CardMimic).as_deref(),
+                Some("Gain a copy of the last special card played (Chip Boost)")
             );
 
             let mut ev = Vec::new();
@@ -2890,16 +2949,100 @@ mod tests {
                 SpecialCard::RaiseBlock,
                 SpecialCard::CardMimic,
             ];
-            game.player_move(
-                turn_id,
-                PlaySpecial { card: SpecialCard::CardMimic, target_id: None, card_index: None }
-            ).unwrap();
+            let mimic_events = game
+                .player_move(
+                    turn_id,
+                    PlaySpecial { card: SpecialCard::CardMimic, target_id: None, card_index: None, slot_index: None },
+                )
+                .unwrap();
             assert_eq!(
                 game.players[turn_idx].special_cards,
                 vec![SpecialCard::RaiseBlock, SpecialCard::RaiseBlock, SpecialCard::ChipBoost]
             );
+            assert!(mimic_events.iter().any(|e| {
+                e.actor_id == Some(turn_id)
+                    && e.private
+                    && matches!(
+                        e.action,
+                        crate::MoveAction::Action {
+                            action: PlaySpecial {
+                                card: SpecialCard::CardMimic,
+                                slot_index: Some(2),
+                                ..
+                            },
+                            ..
+                        }
+                    )
+            }));
+            assert!(mimic_events.iter().any(|e| {
+                e.actor_id == Some(turn_id)
+                    && e.private
+                    && matches!(e.action, crate::MoveAction::ReplaceSpecial { index: 2 })
+            }));
+            assert!(!mimic_events.iter().any(|e| matches!(e.action, crate::MoveAction::DealSpecial { .. })));
+            assert_eq!(
+                serde_json::to_value(&crate::MoveAction::ReplaceSpecial { index: 2 }).unwrap(),
+                serde_json::json!({ "type": "replaceSpecial", "index": 2 })
+            );
             // Playing CardMimic does NOT overwrite last_played_consumable with CardMimic
             assert_eq!(game.special.last_played_consumable, Some(SpecialCard::ChipBoost));
+
+            // Duplicate CardMimic slots: playing slot 2 transforms slot 2 in place; mismatched slot rejects
+            game.players[turn_idx].special_cards = vec![
+                SpecialCard::CardMimic,
+                SpecialCard::RaiseBlock,
+                SpecialCard::CardMimic,
+            ];
+            assert_eq!(
+                game.player_move(
+                    turn_id,
+                    PlaySpecial { card: SpecialCard::CardMimic, target_id: None, card_index: None, slot_index: Some(1) },
+                ).unwrap_err(),
+                GameError::CardIndexInvalid
+            );
+            let dup_mimic_events = game
+                .player_move(
+                    turn_id,
+                    PlaySpecial { card: SpecialCard::CardMimic, target_id: None, card_index: None, slot_index: Some(2) },
+                )
+                .unwrap();
+            assert_eq!(
+                game.players[turn_idx].special_cards,
+                vec![SpecialCard::CardMimic, SpecialCard::RaiseBlock, SpecialCard::ChipBoost]
+            );
+            assert!(dup_mimic_events.iter().any(|e| {
+                e.actor_id == Some(turn_id)
+                    && e.private
+                    && matches!(e.action, crate::MoveAction::ReplaceSpecial { index: 2 })
+            }));
+
+            // Slot-based playback via JSON Action parsing removes the exact slot and logs slot_index
+            game.players[turn_idx].special_cards = vec![
+                SpecialCard::ChipBoost,
+                SpecialCard::RaiseBlock,
+                SpecialCard::ChipBoost,
+            ];
+            let parsed_action = crate::api::parse_action(r#"{"type":"playSpecial","card":"chip_boost","slotIndex":2}"#).unwrap();
+            let slot_events = game.player_move(turn_id, parsed_action).unwrap();
+            assert_eq!(
+                game.players[turn_idx].special_cards,
+                vec![SpecialCard::ChipBoost, SpecialCard::RaiseBlock]
+            );
+            assert!(slot_events.iter().any(|e| {
+                e.actor_id == Some(turn_id)
+                    && !e.private
+                    && matches!(
+                        e.action,
+                        crate::MoveAction::Action {
+                            action: PlaySpecial {
+                                card: SpecialCard::ChipBoost,
+                                slot_index: Some(2),
+                                ..
+                            },
+                            ..
+                        }
+                    )
+            }));
 
             // Game end clears last_played_consumable
             game.end_game();
@@ -2953,10 +3096,10 @@ mod tests {
             let p0_id = game.players[0].id;
             let p1_id = game.players[1].id;
             let p2_id = game.players[2].id;
-            let single_hat = game.cowboy_hat_payout();
+            let single_hat = crate::special::cowboy_hat_payout(&game);
             assert!(single_hat > 0);
-            let expected_p0_hat = game.apply_income_boost(0, single_hat);
-            let expected_p1_hat = game.apply_income_boost(1, 2 * single_hat);
+            let expected_p0_hat = crate::special::apply_chip_gain_multiplier(&game, 0, single_hat);
+            let expected_p1_hat = crate::special::apply_chip_gain_multiplier(&game, 1, 2 * single_hat);
             assert!(expected_p1_hat > 2 * expected_p0_hat);
 
             // Fold p2 pre-flop while calling p0/p1 to level bets
@@ -3032,10 +3175,11 @@ mod tests {
                     card: SpecialCard::AnteUp,
                     target_id: None,
                     card_index: None,
+                    slot_index: None,
                 },
             )
             .unwrap();
-            assert!(game.cowboy_hat_payout() > single_hat);
+            assert!(crate::special::cowboy_hat_payout(&game) > single_hat);
 
             // 3. Uncontested fold win does NOT trigger CowboyHat (player did not reach showdown)
             let mut fold_game = started_game();
@@ -3078,12 +3222,12 @@ mod tests {
                 game.players[0].special_cards = vec![SpecialCard::SpecialRefunder, SpecialCard::ChipBoost];
                 let mut events = Vec::new();
                 SpecialCard::ChipBoost
-                    .use_card(p0_id, None, None, &mut game, &mut events)
+                    .use_card(p0_id, None, None, None, &mut game, &mut events)
                     .unwrap();
                 if game.players[0].special_cards.contains(&SpecialCard::ChipBoost) {
                     assert!(events.iter().any(|e| {
                         e.actor_id == Some(p0_id)
-                            && matches!(e.action, crate::MoveAction::DealSpecial { count: 1 })
+                            && matches!(e.action, crate::MoveAction::DealSpecial { count: 1, .. })
                     }));
                     hits_1 += 1;
                 }
@@ -3099,7 +3243,7 @@ mod tests {
                 ];
                 let mut events = Vec::new();
                 SpecialCard::ChipBoost
-                    .use_card(p0_id, None, None, &mut game, &mut events)
+                    .use_card(p0_id, None, None, None, &mut game, &mut events)
                     .unwrap();
                 if game.players[0].special_cards.contains(&SpecialCard::ChipBoost) {
                     hits_3 += 1;
@@ -3123,7 +3267,7 @@ mod tests {
                 ];
                 let mut events = Vec::new();
                 SpecialCard::ChipBoost
-                    .use_card(p0_id, None, None, &mut game, &mut events)
+                    .use_card(p0_id, None, None, None, &mut game, &mut events)
                     .unwrap();
                 if game.players[0].special_cards.contains(&SpecialCard::ChipBoost) {
                     assert_eq!(game.players[0].special_cards.len(), 4);
@@ -3148,7 +3292,7 @@ mod tests {
 
             // Measure 1 vs 2 Electromagnet passive luck dynamically
             game.players[p0_idx].special_cards = vec![SpecialCard::Electromagnet];
-            let passive_1 = game.player_luck_multiplier(p0_id) - 1.0;
+            let passive_1 = crate::special::player_luck_multiplier(&game, p0_id) - 1.0;
             assert!(passive_1 > 0.0);
 
             game.players[p0_idx].special_cards = vec![
@@ -3158,7 +3302,7 @@ mod tests {
                 SpecialCard::PotMult,
                 SpecialCard::RankBoost,
             ];
-            let passive_2 = game.player_luck_multiplier(p0_id) - 1.0;
+            let passive_2 = crate::special::player_luck_multiplier(&game, p0_id) - 1.0;
             assert!((passive_2 - 2.0 * passive_1).abs() < 1e-6);
 
             // Hand 1 discard #1 -> positive boost d_single
@@ -3174,7 +3318,7 @@ mod tests {
                 },
             )
             .unwrap();
-            let d_single = game.player_luck_multiplier(p0_id) - (1.0 + passive_2);
+            let d_single = crate::special::player_luck_multiplier(&game, p0_id) - (1.0 + passive_2);
             assert!(d_single > 0.0);
 
             // Hand 1 discard #2 -> stacks additively into the same Hand 1 boost
@@ -3190,38 +3334,32 @@ mod tests {
                 },
             )
             .unwrap();
-            let after_discard_2 = game.player_luck_multiplier(p0_id);
+            let after_discard_2 = crate::special::player_luck_multiplier(&game, p0_id);
             assert!((after_discard_2 - (1.0 + passive_2 + 2.0 * d_single)).abs() < 1e-6);
 
-            // Compacted into a single HeldElectromagnet modifier visible only to the holder
+            // Compacted into a single held electromagnet modifier visible only to the holder
             let p0_view = crate::api::view_game_state(&game, p0_id);
             let p1_view = crate::api::view_game_state(&game, p1_id);
-            let held_em_h1: Vec<_> = p0_view
+            let expected_pct_h1 = ((passive_2 + 2.0 * d_single) * 100.0).round() as usize;
+            let held_em_h1 = p0_view
                 .modifiers
                 .iter()
-                .filter_map(|m| match m.effect {
-                    ModifierEffect::HeldElectromagnet { bonus_percent, is_active, .. } => Some((bonus_percent, is_active)),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(held_em_h1, vec![(((passive_2 + 2.0 * d_single) * 100.0).round() as usize, true)]);
-            assert!(!p0_view.modifiers.iter().any(|m| {
-                matches!(m.effect, ModifierEffect::ElectromagnetBoost { .. })
-            }));
-            assert!(!p1_view.modifiers.iter().any(|m| {
-                matches!(
-                    m.effect,
-                    ModifierEffect::HeldElectromagnet { .. } | ModifierEffect::ElectromagnetBoost { .. }
-                )
-            }));
+                .filter(|m| m.id == "modifier-held_electromagnet-0")
+                .collect::<Vec<_>>();
+            assert_eq!(held_em_h1.len(), 1);
+            assert_eq!(held_em_h1[0].name, format!("Electromagnet (+{}%)", expected_pct_h1));
+            assert_eq!(held_em_h1[0].icon, "electromagnet_active");
+            assert!(held_em_h1[0].is_held);
+            assert!(!p0_view.modifiers.iter().any(|m| m.id.starts_with("modifier-electromagnet_boost")));
+            assert!(!p1_view.modifiers.iter().any(|m| m.id.contains("electromagnet")));
 
             // End Hand 1 -> boost MUST persist through Hand 2 ("until the end of the next round")
             let mut events = Vec::new();
             game.end_hand(&mut events);
-            assert!((game.player_luck_multiplier(p0_id) - (1.0 + passive_2 + 2.0 * d_single)).abs() < 1e-6);
+            assert!((crate::special::player_luck_multiplier(&game, p0_id) - (1.0 + passive_2 + 2.0 * d_single)).abs() < 1e-6);
 
             // Discard in Hand 2 -> adds an independent boost without refreshing Hand 1's expiry,
-            // while still compacting into one HeldElectromagnet modifier
+            // while still compacting into one held electromagnet modifier
             game.start_new_hand(&mut events);
             game.turn_index = p0_idx;
             game.players[p0_idx].acted = false;
@@ -3239,53 +3377,46 @@ mod tests {
                 },
             )
             .unwrap();
-            assert!((game.player_luck_multiplier(p0_id) - (1.0 + passive_2 + 3.0 * d_single)).abs() < 1e-6);
+            assert!((crate::special::player_luck_multiplier(&game, p0_id) - (1.0 + passive_2 + 3.0 * d_single)).abs() < 1e-6);
             let p0_view_h2 = crate::api::view_game_state(&game, p0_id);
-            let held_em_h2: Vec<_> = p0_view_h2
+            let expected_pct_h2 = ((passive_2 + 3.0 * d_single) * 100.0).round() as usize;
+            let em_h2 = p0_view_h2
                 .modifiers
                 .iter()
-                .filter_map(|m| match m.effect {
-                    ModifierEffect::HeldElectromagnet { bonus_percent, is_active, .. } => Some((bonus_percent, is_active)),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(held_em_h2, vec![(((passive_2 + 3.0 * d_single) * 100.0).round() as usize, true)]);
-            assert!(!p0_view_h2.modifiers.iter().any(|m| {
-                matches!(m.effect, ModifierEffect::ElectromagnetBoost { .. })
-            }));
+                .find(|m| m.id == "modifier-held_electromagnet-0")
+                .unwrap();
+            assert_eq!(em_h2.name, format!("Electromagnet (+{}%)", expected_pct_h2));
+            assert_eq!(em_h2.icon, "electromagnet_active");
+            assert!(!p0_view_h2.modifiers.iter().any(|m| m.id.starts_with("modifier-electromagnet_boost")));
 
             // End Hand 2 -> Hand 1's 2*d_single boost expires, while Hand 2's d_single remains for Hand 3
             game.end_hand(&mut events);
-            assert!((game.player_luck_multiplier(p0_id) - (1.0 + passive_2 + d_single)).abs() < 1e-6);
+            assert!((crate::special::player_luck_multiplier(&game, p0_id) - (1.0 + passive_2 + d_single)).abs() < 1e-6);
             let p0_view_after_h2 = crate::api::view_game_state(&game, p0_id);
-            let held_em_after_h2: Vec<_> = p0_view_after_h2
+            let expected_pct_after_h2 = ((passive_2 + d_single) * 100.0).round() as usize;
+            let em_after_h2 = p0_view_after_h2
                 .modifiers
                 .iter()
-                .filter_map(|m| match m.effect {
-                    ModifierEffect::HeldElectromagnet { bonus_percent, is_active, .. } => Some((bonus_percent, is_active)),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(held_em_after_h2, vec![(((passive_2 + d_single) * 100.0).round() as usize, true)]);
+                .find(|m| m.id == "modifier-held_electromagnet-0")
+                .unwrap();
+            assert_eq!(em_after_h2.name, format!("Electromagnet (+{}%)", expected_pct_after_h2));
+            assert_eq!(em_after_h2.icon, "electromagnet_active");
 
             // End Hand 3 -> Hand 2's boost expires, leaving only passive luck
             game.end_hand(&mut events);
-            assert!((game.player_luck_multiplier(p0_id) - (1.0 + passive_2)).abs() < 1e-6);
+            assert!((crate::special::player_luck_multiplier(&game, p0_id) - (1.0 + passive_2)).abs() < 1e-6);
             let p0_view_after_h3 = crate::api::view_game_state(&game, p0_id);
-            let held_em_after_h3: Vec<_> = p0_view_after_h3
+            let expected_pct_after_h3 = (passive_2 * 100.0).round() as usize;
+            let em_after_h3 = p0_view_after_h3
                 .modifiers
                 .iter()
-                .filter_map(|m| match m.effect {
-                    ModifierEffect::HeldElectromagnet { bonus_percent, is_active, .. } => Some((bonus_percent, is_active)),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(held_em_after_h3, vec![((passive_2 * 100.0).round() as usize, false)]);
-            assert!(!p0_view_after_h3.modifiers.iter().any(|m| {
-                matches!(m.effect, ModifierEffect::ElectromagnetBoost { .. })
-            }));
+                .find(|m| m.id == "modifier-held_electromagnet-0")
+                .unwrap();
+            assert_eq!(em_after_h3.name, format!("Electromagnet (+{}%)", expected_pct_after_h3));
+            assert_eq!(em_after_h3.icon, "electromagnet");
+            assert!(!p0_view_after_h3.modifiers.iter().any(|m| m.id.starts_with("modifier-electromagnet_boost")));
 
-            // Discarding the last held Electromagnet after gaining a boost keeps one fallback ElectromagnetBoost
+            // Discarding the last held Electromagnet after gaining a boost keeps one fallback boost modifier
             let mut fallback_game = started_game();
             fallback_game.ctx.special_card_limit = 8;
             let f0_id = fallback_game.get_current_turn_player_id();
@@ -3295,30 +3426,23 @@ mod tests {
             fallback_game
                 .player_move(f0_id, crate::Action::DiscardSpecial { card_index: 1 })
                 .unwrap();
-            let d_fallback = fallback_game.player_luck_multiplier(f0_id) - (1.0 + passive_1);
+            let d_fallback = crate::special::player_luck_multiplier(&fallback_game, f0_id) - (1.0 + passive_1);
             fallback_game
                 .player_move(f0_id, crate::Action::DiscardSpecial { card_index: 0 })
                 .unwrap();
             let f0_view = crate::api::view_game_state(&fallback_game, f0_id);
             let f1_view = crate::api::view_game_state(&fallback_game, f1_id);
-            assert!(!f0_view.modifiers.iter().any(|m| {
-                matches!(m.effect, ModifierEffect::HeldElectromagnet { .. })
-            }));
-            let fallback_boosts: Vec<_> = f0_view
+            assert!(!f0_view.modifiers.iter().any(|m| m.id == "modifier-held_electromagnet-0"));
+            let fallback_mods: Vec<_> = f0_view
                 .modifiers
                 .iter()
-                .filter_map(|m| match m.effect {
-                    ModifierEffect::ElectromagnetBoost { bonus_percent, .. } => Some(bonus_percent),
-                    _ => None,
-                })
+                .filter(|m| m.id.starts_with("modifier-electromagnet_boost"))
                 .collect();
-            assert_eq!(fallback_boosts, vec![(d_fallback * 100.0).round() as usize]);
-            assert!(!f1_view.modifiers.iter().any(|m| {
-                matches!(
-                    m.effect,
-                    ModifierEffect::HeldElectromagnet { .. } | ModifierEffect::ElectromagnetBoost { .. }
-                )
-            }));
+            assert_eq!(fallback_mods.len(), 1);
+            assert_eq!(fallback_mods[0].name, format!("Electromagnet (+{}%)", (d_fallback * 100.0).round() as usize));
+            assert_eq!(fallback_mods[0].icon, "electromagnet_active");
+            assert!(!fallback_mods[0].is_held);
+            assert!(!f1_view.modifiers.iter().any(|m| m.id.contains("electromagnet")));
 
             // Discarding the only held Electromagnet does not trigger itself
             let mut solo_game = started_game();
@@ -3328,12 +3452,12 @@ mod tests {
             solo_game
                 .player_move(s0_id, crate::Action::DiscardSpecial { card_index: 0 })
                 .unwrap();
-            assert!((solo_game.player_luck_multiplier(s0_id) - 1.0).abs() < 1e-6);
+            assert!((crate::special::player_luck_multiplier(&solo_game, s0_id) - 1.0).abs() < 1e-6);
             assert!(
                 !crate::api::view_game_state(&solo_game, s0_id)
                     .modifiers
                     .iter()
-                    .any(|m| matches!(m.effect, ModifierEffect::ElectromagnetBoost { .. }))
+                    .any(|m| m.id.contains("electromagnet"))
             );
         }
 
@@ -3353,17 +3477,23 @@ mod tests {
                 SpecialCard::ExtraSlot,   // Legendary consumable
             ];
 
-            // Before discarding: HeldRecycler shows unused state to holder and is hidden from opponent
+            // Before discarding: 1 recycle remaining to holder, Recycler creates no modifier, description shows (1 remaining)
             let p0_before = crate::api::view_game_state(&game, p0_id);
             let p1_before = crate::api::view_game_state(&game, p1_id);
-            assert!(p0_before.modifiers.iter().any(|m| matches!(
-                m.effect,
-                ModifierEffect::HeldRecycler { player_id, cards_per_discard: 1, used_this_hand: false } if player_id == p0_id
-            )));
-            assert!(!p1_before.modifiers.iter().any(|m| matches!(
-                m.effect,
-                ModifierEffect::HeldRecycler { .. }
-            )));
+            assert!(
+                p0_before
+                    .modifiers
+                    .iter()
+                    .all(|m| m.id == "modifier-held_income_boost-0"),
+                "Recycler should not create any modifier effect"
+            );
+            assert_eq!(crate::special::player_recycles_remaining(&game, p0_idx), 1);
+            assert!(matches!(
+                &p0_before.players[p0_idx].special_cards[0],
+                crate::api::CardView::Visible { value, description: Some(desc) }
+                    if value == "recycler" && desc.contains("(1 remaining)")
+            ));
+            assert!(p1_before.players[p0_idx].special_cards.iter().all(|c| matches!(c, crate::api::CardView::Hidden)));
 
             // Discarding a Held card (IncomeBoost) does NOT trigger Recycler and keeps its charge
             let held_pos = game.players[p0_idx]
@@ -3387,39 +3517,35 @@ mod tests {
                     SpecialCard::ExtraSlot,
                 ]
             );
-            assert!(crate::api::view_game_state(&game, p0_id).modifiers.iter().any(|m| matches!(
-                m.effect,
-                ModifierEffect::HeldRecycler { player_id, cards_per_discard: 1, used_this_hand: false } if player_id == p0_id
-            )));
+            assert_eq!(crate::special::player_recycles_remaining(&game, p0_idx), 1);
 
-            // Discarding Uncommon consumable (ChipBoost) grants 1 Uncommon consumable != ChipBoost
+            // Discarding Uncommon consumable (ChipBoost) replaces slot in place with 1 Uncommon consumable != ChipBoost
             let chip_pos = game.players[p0_idx]
                 .special_cards
                 .iter()
                 .position(|&c| c == SpecialCard::ChipBoost)
                 .unwrap();
-            let base_len_h1 = game.players[p0_idx].special_cards.len() - 1;
             let res1 = game
                 .player_move(p0_id, crate::Action::DiscardSpecial { card_index: chip_pos })
                 .unwrap();
             assert!(res1.iter().any(|e| {
                 e.actor_id == Some(p0_id)
-                    && matches!(e.action, crate::MoveAction::DealSpecial { count: 1 })
+                    && e.private
+                    && matches!(e.action, crate::MoveAction::Action { action: crate::Action::DiscardSpecial { card_index }, .. } if card_index == chip_pos)
             }));
-            let drawn_uncommon = game.players[p0_idx].special_cards[base_len_h1];
+            assert!(res1.iter().any(|e| {
+                e.actor_id == Some(p0_id)
+                    && e.private
+                    && matches!(e.action, crate::MoveAction::ReplaceSpecial { index } if index == chip_pos)
+            }));
+            assert!(!res1.iter().any(|e| matches!(e.action, crate::MoveAction::DealSpecial { .. })));
+            let drawn_uncommon = game.players[p0_idx].special_cards[chip_pos];
             assert_eq!(drawn_uncommon.rarity(), SpecialCardRarity::Uncommon);
             assert!(drawn_uncommon.is_consumable());
             assert_ne!(drawn_uncommon, SpecialCard::ChipBoost);
-            assert!(crate::api::view_game_state(&game, p0_id).modifiers.iter().any(|m| matches!(
-                m.effect,
-                ModifierEffect::HeldRecycler { player_id, cards_per_discard: 1, used_this_hand: true } if player_id == p0_id
-            )));
-            assert!(!crate::api::view_game_state(&game, p1_id).modifiers.iter().any(|m| matches!(
-                m.effect,
-                ModifierEffect::HeldRecycler { .. }
-            )));
+            assert_eq!(crate::special::player_recycles_remaining(&game, p0_idx), 0);
 
-            // 2nd consumable discard in same hand -> Recycler is already used, grants 0 cards
+            // 2nd consumable discard in same hand -> Recycler is already used, grants 0 cards and emits public discard
             let pot_pos = game.players[p0_idx]
                 .special_cards
                 .iter()
@@ -3430,8 +3556,14 @@ mod tests {
                 .iter()
                 .filter(|&&c| c != SpecialCard::PotMult && c != SpecialCard::Discard)
                 .count();
-            game.player_move(p0_id, crate::Action::DiscardSpecial { card_index: pot_pos })
+            let res2 = game
+                .player_move(p0_id, crate::Action::DiscardSpecial { card_index: pot_pos })
                 .unwrap();
+            assert!(res2.iter().any(|e| {
+                e.actor_id == Some(p0_id)
+                    && !e.private
+                    && matches!(e.action, crate::MoveAction::Action { action: crate::Action::DiscardSpecial { card_index }, .. } if card_index == pot_pos)
+            }));
             assert_eq!(
                 game.players[p0_idx]
                     .special_cards
@@ -3441,7 +3573,7 @@ mod tests {
                 expected_after_h1_second
             );
 
-            // Hand 2: resets charge; put Rare (PotMult) back and discard it -> Rare consumable != PotMult
+            // Hand 2: resets charge; put Rare (PotMult) back and discard it -> Rare consumable != PotMult in place
             let mut events = Vec::new();
             game.end_hand(&mut events);
             game.start_new_hand(&mut events);
@@ -3450,24 +3582,20 @@ mod tests {
             game.players[p0_idx].turn_ended = false;
             game.players[p0_idx].folded = false;
             game.players[p0_idx].special_cards.push(SpecialCard::PotMult);
-            assert!(crate::api::view_game_state(&game, p0_id).modifiers.iter().any(|m| matches!(
-                m.effect,
-                ModifierEffect::HeldRecycler { player_id, cards_per_discard: 1, used_this_hand: false } if player_id == p0_id
-            )));
+            assert_eq!(crate::special::player_recycles_remaining(&game, p0_idx), 1);
             let pot_pos_h2 = game.players[p0_idx]
                 .special_cards
                 .iter()
                 .position(|&c| c == SpecialCard::PotMult)
                 .unwrap();
-            let base_len_h2 = game.players[p0_idx].special_cards.len() - 1;
             game.player_move(p0_id, crate::Action::DiscardSpecial { card_index: pot_pos_h2 })
                 .unwrap();
-            let drawn_rare = game.players[p0_idx].special_cards[base_len_h2];
+            let drawn_rare = game.players[p0_idx].special_cards[pot_pos_h2];
             assert_eq!(drawn_rare.rarity(), SpecialCardRarity::Rare);
             assert!(drawn_rare.is_consumable());
             assert_ne!(drawn_rare, SpecialCard::PotMult);
 
-            // Hand 3: discarding Legendary consumable (ExtraSlot) -> Legendary consumable != ExtraSlot
+            // Hand 3: discarding Legendary consumable (ExtraSlot) -> Legendary consumable != ExtraSlot in place
             game.end_hand(&mut events);
             game.start_new_hand(&mut events);
             game.turn_index = p0_idx;
@@ -3479,15 +3607,14 @@ mod tests {
                 .iter()
                 .position(|&c| c == SpecialCard::ExtraSlot)
                 .unwrap();
-            let base_len_h3 = game.players[p0_idx].special_cards.len() - 1;
             game.player_move(p0_id, crate::Action::DiscardSpecial { card_index: extra_pos })
                 .unwrap();
-            let drawn_legendary = game.players[p0_idx].special_cards[base_len_h3];
+            let drawn_legendary = game.players[p0_idx].special_cards[extra_pos];
             assert_eq!(drawn_legendary.rarity(), SpecialCardRarity::Legendary);
             assert!(drawn_legendary.is_consumable());
             assert_ne!(drawn_legendary, SpecialCard::ExtraSlot);
 
-            // Multiple Recyclers stack additively on cards received (2 copies -> 2 new consumables of same rarity)
+            // Multiple Recyclers stack by granting +1 recycle per hand per copy (always 1-for-1 in place)
             let mut multi_game = started_game();
             multi_game.ctx.special_card_limit = 8;
             let m0_id = multi_game.get_current_turn_player_id();
@@ -3498,22 +3625,20 @@ mod tests {
                 SpecialCard::ChipBoost,
                 SpecialCard::PotMult,
             ];
-            multi_game
+            assert_eq!(crate::special::player_recycles_remaining(&multi_game, m0_idx), 2);
+            let multi_res_1 = multi_game
                 .player_move(m0_id, crate::Action::DiscardSpecial { card_index: 2 })
                 .unwrap();
-            let multi_drawn = &multi_game.players[m0_idx].special_cards[3..5];
-            assert!(multi_drawn.iter().all(|&c| {
-                c.rarity() == SpecialCardRarity::Uncommon
-                    && c.is_consumable()
-                    && c != SpecialCard::ChipBoost
+            assert!(multi_res_1.iter().any(|e| {
+                e.actor_id == Some(m0_id)
+                    && e.private
+                    && matches!(e.action, crate::MoveAction::ReplaceSpecial { index: 2 })
             }));
-            assert!(crate::api::view_game_state(&multi_game, m0_id).modifiers.iter().any(|m| matches!(
-                m.effect,
-                ModifierEffect::HeldRecycler { player_id, cards_per_discard: 2, used_this_hand: true } if player_id == m0_id
-            )));
-            multi_game
-                .player_move(m0_id, crate::Action::DiscardSpecial { card_index: 2 })
-                .unwrap();
+            assert!(!multi_res_1.iter().any(|e| matches!(e.action, crate::MoveAction::DealSpecial { .. })));
+            let recycled_1 = multi_game.players[m0_idx].special_cards[2];
+            assert_eq!(recycled_1.rarity(), SpecialCardRarity::Uncommon);
+            assert!(recycled_1.is_consumable() && recycled_1 != SpecialCard::ChipBoost);
+            assert_eq!(multi_game.players[m0_idx].special_cards[3], SpecialCard::PotMult);
             assert_eq!(
                 multi_game.players[m0_idx]
                     .special_cards
@@ -3522,6 +3647,43 @@ mod tests {
                     .count(),
                 4
             );
+            assert_eq!(crate::special::player_recycles_remaining(&multi_game, m0_idx), 1);
+
+            let multi_res_2 = multi_game
+                .player_move(m0_id, crate::Action::DiscardSpecial { card_index: 3 })
+                .unwrap();
+            assert!(multi_res_2.iter().any(|e| {
+                e.actor_id == Some(m0_id)
+                    && e.private
+                    && matches!(e.action, crate::MoveAction::ReplaceSpecial { index: 3 })
+            }));
+            assert!(!multi_res_2.iter().any(|e| matches!(e.action, crate::MoveAction::DealSpecial { .. })));
+            let recycled_2 = multi_game.players[m0_idx].special_cards[3];
+            assert_eq!(recycled_2.rarity(), SpecialCardRarity::Rare);
+            assert!(recycled_2.is_consumable() && recycled_2 != SpecialCard::PotMult);
+            assert_eq!(
+                multi_game.players[m0_idx]
+                    .special_cards
+                    .iter()
+                    .filter(|&&c| c != SpecialCard::Discard)
+                    .count(),
+                4
+            );
+            assert_eq!(crate::special::player_recycles_remaining(&multi_game, m0_idx), 0);
+
+            let multi_res_3 = multi_game
+                .player_move(m0_id, crate::Action::DiscardSpecial { card_index: 2 })
+                .unwrap();
+            assert!(!multi_res_3.iter().any(|e| matches!(e.action, crate::MoveAction::ReplaceSpecial { .. })));
+            assert_eq!(
+                multi_game.players[m0_idx]
+                    .special_cards
+                    .iter()
+                    .filter(|&&c| c != SpecialCard::Discard)
+                    .count(),
+                3
+            );
+            assert_eq!(crate::special::player_recycles_remaining(&multi_game, m0_idx), 0);
 
             // If player remains at/over capacity after discarding, Recycler neither draws nor consumes its charge
             let mut cap_game = started_game();
@@ -3545,10 +3707,7 @@ mod tests {
                     .collect::<Vec<_>>(),
                 vec![SpecialCard::Recycler, SpecialCard::PotMult]
             );
-            assert!(crate::api::view_game_state(&cap_game, c0_id).modifiers.iter().any(|m| matches!(
-                m.effect,
-                ModifierEffect::HeldRecycler { player_id, cards_per_discard: 1, used_this_hand: false } if player_id == c0_id
-            )));
+            assert_eq!(crate::special::player_recycles_remaining(&cap_game, c0_idx), 1);
 
             // Discarding the only held Recycler does not trigger itself
             let mut solo_game = started_game();
@@ -3562,7 +3721,7 @@ mod tests {
                 .special_cards
                 .iter()
                 .all(|&c| c == SpecialCard::Discard));
-            assert!(!solo_game.special.recycler_used_this_hand.contains(&s0_id));
+            assert_eq!(solo_game.special.recycler_uses_this_hand.get(&s0_id).copied().unwrap_or(0), 0);
         }
 
         #[test]
@@ -3606,15 +3765,16 @@ mod tests {
                         card: SpecialCard::SpecialSpread,
                         target_id: None,
                         card_index: None,
+                        slot_index: None,
                     },
                 )
                 .unwrap();
 
             assert!(events.iter().any(|e| {
-                e.actor_id == Some(p0_id) && matches!(e.action, crate::MoveAction::DealSpecial { count: 3 })
+                e.actor_id == Some(p0_id) && matches!(e.action, crate::MoveAction::DealSpecial { count: 3, .. })
             }));
             assert!(events.iter().any(|e| {
-                e.actor_id == Some(p1_id) && matches!(e.action, crate::MoveAction::DealSpecial { count: 1 })
+                e.actor_id == Some(p1_id) && matches!(e.action, crate::MoveAction::DealSpecial { count: 1, .. })
             }));
             assert!(!events.iter().any(|e| {
                 e.actor_id == Some(p2_id) && matches!(e.action, crate::MoveAction::DealSpecial { .. })
@@ -3632,6 +3792,500 @@ mod tests {
             assert_eq!(game.players[p1_idx].special_cards.len(), 3);
             assert!(!game.players[p1_idx].special_cards[2].is_held());
             assert!(game.players[p2_idx].special_cards.is_empty());
+        }
+
+        #[test]
+        fn test_player_turn_blocks_clear_on_force_remove_and_hand_end() {
+            // 1. force_remove_player clears OnPlayerTurn modifiers owned by removed player
+            let mut game = started_players_game(3);
+            let p0_id = game.get_current_turn_player_id();
+            let p0_idx = game.get_player_index(p0_id).unwrap();
+            game.players[p0_idx].special_cards.push(SpecialCard::RaiseBlock);
+            game.players[p0_idx].special_cards.push(SpecialCard::SpecialBlock);
+
+            game.player_move(
+                p0_id,
+                PlaySpecial { card: SpecialCard::RaiseBlock, target_id: None, card_index: None, slot_index: None },
+            ).unwrap();
+            game.player_move(
+                p0_id,
+                PlaySpecial { card: SpecialCard::SpecialBlock, target_id: None, card_index: None, slot_index: None },
+            ).unwrap();
+            assert!(game.special.raises_blocked());
+            assert!(game.special.specials_blocked());
+
+            game.force_remove_player(p0_id).unwrap();
+            assert!(!game.special.raises_blocked());
+            assert!(!game.special.specials_blocked());
+
+            // 2. end_hand expires OnPlayerTurn modifiers so they never leak to the next hand
+            let mut hand_end_game = started_players_game(2);
+            let h0_id = hand_end_game.get_current_turn_player_id();
+            let h0_idx = hand_end_game.get_player_index(h0_id).unwrap();
+            hand_end_game.players[h0_idx].special_cards.push(SpecialCard::RaiseBlock);
+            hand_end_game.player_move(
+                h0_id,
+                PlaySpecial { card: SpecialCard::RaiseBlock, target_id: None, card_index: None, slot_index: None },
+            ).unwrap();
+            assert!(hand_end_game.special.raises_blocked());
+
+            let mut events = Vec::new();
+            hand_end_game.end_hand(&mut events);
+            assert!(!hand_end_game.special.raises_blocked());
+        }
+
+        #[test]
+        fn test_blackjack_allows_acted_non_folded_opponents_another_turn() {
+            let mut game = started_players_game(3);
+            // Advance to Flop so p_first acts, then p_second plays Blackjack
+            let pre0 = game.get_current_turn_player_id();
+            game.player_move(pre0, Call).unwrap();
+            let pre1 = game.get_current_turn_player_id();
+            game.player_move(pre1, Call).unwrap();
+            let pre2 = game.get_current_turn_player_id();
+            game.player_move(pre2, Call).unwrap();
+            assert_eq!(game.round, Round::Flop);
+
+            let first_id = game.get_current_turn_player_id();
+            game.player_move(first_id, Call).unwrap();
+            let folded_id = game.get_current_turn_player_id();
+            game.player_move(folded_id, Fold).unwrap();
+
+            let third_id = game.get_current_turn_player_id();
+            let third_idx = game.get_player_index(third_id).unwrap();
+            game.players[third_idx].special_cards.push(SpecialCard::Blackjack);
+            game.player_move(
+                third_id,
+                PlaySpecial { card: SpecialCard::Blackjack, target_id: None, card_index: None, slot_index: None },
+            ).unwrap();
+
+            let first_idx = game.get_player_index(first_id).unwrap();
+            let folded_idx = game.get_player_index(folded_id).unwrap();
+            assert!(!game.players[first_idx].acted);
+            assert!(!game.players[first_idx].turn_ended);
+            assert!(game.players[folded_idx].folded);
+
+            // End third_id's turn and verify first_id gets another turn on Flop
+            game.player_move(third_id, Call).unwrap();
+            assert_eq!(game.round, Round::Flop);
+            assert_eq!(game.get_current_turn_player_id(), first_id);
+        }
+
+        #[test]
+        fn test_vending_machine_zero_chip_guard_and_discard_stock_reset() {
+            let mut game = started_game();
+            let p0_id = game.get_current_turn_player_id();
+            let p0_idx = game.get_player_index(p0_id).unwrap();
+            let p1_idx = 1 - p0_idx;
+            let p1_id = game.players[p1_idx].id;
+
+            let cost = crate::special::vending_machine_cost(&game);
+            assert!(cost > 0);
+
+            // Raise from p0 so p1 faces an unmatched bet (round_bet < game.bet)
+            game.player_move(p0_id, Raise { amount: 40 }).unwrap();
+            assert_eq!(game.get_current_turn_player_id(), p1_id);
+
+            game.players[p1_idx].special_cards = vec![SpecialCard::VendingMachine];
+            game.special.set_vending_stock(p1_id, 1);
+            game.players[p1_idx].chips = cost;
+
+            // Facing unmatched bet with chips == cost: cannot drop to 0 chips via VendingMachine
+            assert!(!crate::special::can_use_vending_machine(&game, p1_idx));
+            assert_eq!(
+                game.player_move(
+                    p1_id,
+                    PlaySpecial { card: SpecialCard::VendingMachine, target_id: None, card_index: None, slot_index: None }
+                ).unwrap_err(),
+                GameError::NotEnoughChips
+            );
+
+            // Facing matched bet (round_bet == game.bet) with chips == cost: allowed
+            game.players[p1_idx].round_bet = game.bet;
+            assert!(crate::special::can_use_vending_machine(&game, p1_idx));
+            game.player_move(
+                p1_id,
+                PlaySpecial { card: SpecialCard::VendingMachine, target_id: None, card_index: None, slot_index: None }
+            ).unwrap();
+            assert_eq!(game.players[p1_idx].chips, 0);
+
+            // Discarding the last VendingMachine clears vending_stock
+            game.special.set_vending_stock(p1_id, 2);
+            let vm_idx = game.players[p1_idx]
+                .special_cards
+                .iter()
+                .position(|&c| c == SpecialCard::VendingMachine)
+                .unwrap();
+            game.player_move(p1_id, crate::Action::DiscardSpecial { card_index: vm_idx }).unwrap();
+            assert_eq!(game.special.vending_stock(p1_id), 0);
+        }
+
+        #[test]
+        fn test_withdraw_bet_recalculates_highest_game_bet() {
+            let mut game = started_game();
+            let p0_id = game.get_current_turn_player_id();
+            let p0_idx = game.get_player_index(p0_id).unwrap();
+            let p1_idx = 1 - p0_idx;
+            let p1_id = game.players[p1_idx].id;
+
+            game.player_move(p0_id, Raise { amount: 60 }).unwrap();
+            let p0_round_bet = game.players[p0_idx].round_bet;
+            assert_eq!(game.bet, p0_round_bet);
+
+            game.player_move(p1_id, Raise { amount: 40 }).unwrap();
+            let withdrawn_bet = game.bet;
+            assert!(withdrawn_bet > p0_round_bet);
+
+            let p1_idx = game.get_player_index(p1_id).unwrap();
+            let mut events = Vec::new();
+            let refund = crate::special::withdraw_bet(p1_id, p1_idx, &mut game, &mut events);
+            assert_eq!(refund, withdrawn_bet);
+            assert!(game.bet < withdrawn_bet);
+            assert_eq!(game.bet, p0_round_bet);
+        }
+
+        #[test]
+        fn test_give_multiple_vending_machines_grants_matching_stock() {
+            let mut game = started_game();
+            let p0_id = game.players[0].id;
+            let mut events = Vec::new();
+            give_special_card(SpecialCard::VendingMachine, 2, false, p0_id, &mut game, &mut events).unwrap();
+            assert_eq!(game.special.vending_stock(p0_id), 2);
+        }
+
+        #[test]
+        fn test_view_game_state_is_turn_false_in_room_and_game_end() {
+            let mut game = Game::new();
+            game.update_config(GameConfig {
+                players: vec![ConfigPlayer::Human { id: 0 }, ConfigPlayer::Human { id: 1 }],
+                rng_seed: 0,
+                blind_size: 20,
+                min_raise: 10,
+                starting_chips: 1000,
+                special_card_limit: 3,
+                deck_type: DeckType::Standard,
+                max_players: 2,
+                round_limit: 1,
+                max_bet_multiplier: None,
+            }).unwrap();
+
+            let room_view = crate::api::view_game_state(&game, 0);
+            assert!(room_view.players.iter().all(|p| !p.is_turn));
+
+            game.initialise().unwrap();
+            game.start().unwrap();
+            let mut events = Vec::new();
+            game.end_hand(&mut events);
+            assert_eq!(game.round, Round::GameEnd);
+
+            let end_view = crate::api::view_game_state(&game, 0);
+            assert!(end_view.players.iter().all(|p| !p.is_turn));
+        }
+
+        #[test]
+        fn test_special_card_catalog_and_serde_roundtrip() {
+            let catalog_json = crate::api::special_card_catalog_json();
+            let entries: Vec<serde_json::Value> = serde_json::from_str(&catalog_json).unwrap();
+            assert_eq!(entries.len(), ALL_SPECIAL_CARDS.len());
+
+            for (card, entry) in ALL_SPECIAL_CARDS.iter().zip(entries.iter()) {
+                let def = card.def();
+                assert_eq!(entry["id"].as_str(), Some(def.id));
+                assert_eq!(
+                    serde_json::to_value(def.rarity).unwrap(),
+                    entry["rarity"]
+                );
+                assert_eq!(
+                    serde_json::to_value(def.target).unwrap(),
+                    entry["target"]
+                );
+                assert_eq!(entry["isHeld"].as_bool(), Some(card.is_held()));
+                assert_eq!(entry["isUsableHeld"].as_bool(), Some(card.is_usable_held()));
+
+                let serialized = serde_json::to_string(card).unwrap();
+                let roundtrip: SpecialCard = serde_json::from_str(&serialized).unwrap();
+                assert_eq!(roundtrip, *card);
+            }
+        }
+
+        #[test]
+        fn test_parse_action_json_wire_contract() {
+            use crate::Action;
+            assert_eq!(
+                crate::api::parse_action(r#"{"type":"call"}"#).unwrap(),
+                Action::Call
+            );
+            assert_eq!(
+                crate::api::parse_action(r#"{"type":"fold"}"#).unwrap(),
+                Action::Fold
+            );
+            assert_eq!(
+                crate::api::parse_action(r#"{"type":"timeout"}"#).unwrap(),
+                Action::Timeout
+            );
+            assert_eq!(
+                crate::api::parse_action(r#"{"type":"raise","amount":40}"#).unwrap(),
+                Action::Raise { amount: 40 }
+            );
+            assert_eq!(
+                crate::api::parse_action(r#"{"type":"discardSpecial","cardIndex":1}"#).unwrap(),
+                Action::DiscardSpecial { card_index: 1 }
+            );
+            assert_eq!(
+                crate::api::parse_action(r#"{"type":"playSpecial","card":"hand_swap","targetId":2}"#).unwrap(),
+                Action::PlaySpecial {
+                    card: SpecialCard::HandSwap,
+                    target_id: Some(2),
+                    card_index: None,
+                    slot_index: None,
+                }
+            );
+            assert_eq!(
+                crate::api::parse_action(r#"{"type":"raise","amount":0}"#).unwrap_err(),
+                GameError::InvalidAction
+            );
+            assert_eq!(
+                crate::api::parse_action(r#"{"type":"raise","amount":-10}"#).unwrap_err(),
+                GameError::InvalidAction
+            );
+            assert_eq!(
+                crate::api::parse_action("call").unwrap_err(),
+                GameError::InvalidAction
+            );
+            assert_eq!(
+                crate::api::parse_action(r#"{"type":"unknown"}"#).unwrap_err(),
+                GameError::InvalidAction
+            );
+        }
+
+        #[test]
+        fn test_economy_cards_use_rounding() {
+            let mut game = Game::new();
+            game.update_config(GameConfig {
+                players: vec![ConfigPlayer::Human { id: 0 }, ConfigPlayer::Human { id: 1 }],
+                rng_seed: 7,
+                blind_size: 15,
+                min_raise: 10,
+                starting_chips: 1000,
+                special_card_limit: 5,
+                deck_type: DeckType::Standard,
+                max_players: 2,
+                round_limit: 5,
+                max_bet_multiplier: None,
+            }).unwrap();
+            game.initialise().unwrap();
+            game.start().unwrap();
+
+            // 15 * 2.5 = 37.5 -> rounds to 38; 15 * 7.5 = 112.5 -> rounds to 113
+            assert_eq!(crate::special::chip_boost_payout(&game), 38);
+            assert_eq!(crate::special::chip_gamble_payout(&game), 113);
+            assert_eq!(crate::special::chip_stipend_payout(&game), 15);
+
+            assert!(crate::special::describe_card_in_draft(&game, SpecialCard::ChipBoost).unwrap().contains("+38 chips"));
+            assert!(crate::special::describe_card_in_draft(&game, SpecialCard::ChipGamble).unwrap().contains("+113 chips"));
+            assert!(crate::special::describe_card_in_draft(&game, SpecialCard::ChipStipend).unwrap().contains("+15 chips"));
+
+            let p0_id = game.get_current_turn_player_id();
+            let p0_idx = game.get_player_index(p0_id).unwrap();
+            game.players[p0_idx].special_cards = vec![SpecialCard::ChipBoost, SpecialCard::ChipGamble];
+
+            let chips_before_boost = game.players[p0_idx].chips;
+            game.player_move(p0_id, PlaySpecial {
+                card: SpecialCard::ChipBoost,
+                target_id: None,
+                card_index: None,
+                slot_index: Some(0),
+            }).unwrap();
+            assert_eq!(game.players[p0_idx].chips - chips_before_boost, 38);
+
+            game.special.gamble_success_chance = 1.0;
+            let chips_before_gamble = game.players[p0_idx].chips;
+            game.player_move(p0_id, PlaySpecial {
+                card: SpecialCard::ChipGamble,
+                target_id: None,
+                card_index: None,
+                slot_index: Some(0),
+            }).unwrap();
+            assert_eq!(game.players[p0_idx].chips - chips_before_gamble, 113);
+        }
+
+        #[test]
+        fn test_viewer_turn_actions_match_engine_rules() {
+            let mut game = started_game();
+            let p0_id = game.get_current_turn_player_id();
+            let p0_idx = game.get_player_index(p0_id).unwrap();
+            let p1_id = game.players[1 - p0_idx].id;
+
+            game.special.set_extra_special_capacity(p0_id, 2);
+            game.players[p0_idx].special_cards = vec![
+                SpecialCard::Recycler,
+                SpecialCard::DraftStar,
+                SpecialCard::CardMimic,
+                SpecialCard::VendingMachine,
+            ];
+            game.special.set_vending_stock(p0_id, 0);
+
+            let view = crate::api::view_game_state(&game, p0_id);
+            let p0_view = view.players.iter().find(|p| p.id == p0_id).unwrap();
+            let p1_view = view.players.iter().find(|p| p.id == p1_id).unwrap();
+
+            assert!(p1_view.turn_actions.is_none());
+            let actions = p0_view.turn_actions.as_ref().expect("viewer should receive turnActions");
+            assert!(actions.can_raise);
+            assert_eq!(actions.special_cards_usable, vec![false, true, false, false]);
+            assert_eq!(actions.special_cards_recyclable, vec![false, true, true, false]);
+
+            // After using DraftStar in preflop, CardMimic becomes usable
+            game.player_move(p0_id, PlaySpecial {
+                card: SpecialCard::DraftStar,
+                target_id: None,
+                card_index: None,
+                slot_index: Some(1),
+            }).unwrap();
+            let view_after = crate::api::view_game_state(&game, p0_id);
+            let actions_after = view_after.players.iter().find(|p| p.id == p0_id).unwrap().turn_actions.as_ref().unwrap();
+            // Remaining: [Recycler, CardMimic, VendingMachine]
+            assert_eq!(actions_after.special_cards_usable, vec![false, true, false]);
+
+            // RaiseBlock sets can_raise to false
+            game.players[p0_idx].special_cards.push(SpecialCard::RaiseBlock);
+            let rb_slot = game.players[p0_idx].special_cards.len() - 1;
+            game.player_move(p0_id, PlaySpecial {
+                card: SpecialCard::RaiseBlock,
+                target_id: None,
+                card_index: None,
+                slot_index: Some(rb_slot),
+            }).unwrap();
+            let view_blocked = crate::api::view_game_state(&game, p0_id);
+            assert!(!view_blocked.players.iter().find(|p| p.id == p0_id).unwrap().turn_actions.as_ref().unwrap().can_raise);
+
+            // SpecialBlock sets all special_cards_usable to false
+            game.players[p0_idx].special_cards.push(SpecialCard::SpecialBlock);
+            let sb_slot = game.players[p0_idx].special_cards.len() - 1;
+            game.player_move(p0_id, PlaySpecial {
+                card: SpecialCard::SpecialBlock,
+                target_id: None,
+                card_index: None,
+                slot_index: Some(sb_slot),
+            }).unwrap();
+            let view_sb = crate::api::view_game_state(&game, p0_id);
+            let sb_usable = &view_sb.players.iter().find(|p| p.id == p0_id).unwrap().turn_actions.as_ref().unwrap().special_cards_usable;
+            assert!(sb_usable.iter().all(|&u| !u));
+        }
+
+        #[test]
+        fn test_special_card_catalog_json_complete_and_valid() {
+            let raw = crate::api::special_card_catalog_json();
+            let entries: Vec<serde_json::Value> = serde_json::from_str(&raw).unwrap();
+            assert_eq!(entries.len(), ALL_SPECIAL_CARDS.len());
+
+            for entry in &entries {
+                let id = entry["id"].as_str().unwrap();
+                let label = entry["label"].as_str().unwrap();
+                let description = entry["description"].as_str().unwrap();
+                let anim = entry["playAnimation"].as_str().unwrap();
+                assert!(!id.is_empty());
+                assert!(!label.is_empty(), "Empty label for {}", id);
+                assert!(!description.is_empty(), "Empty description for {}", id);
+                assert!(matches!(anim, "center" | "click" | "none"));
+            }
+
+            let anim_for = |card_id: &str| -> String {
+                entries
+                    .iter()
+                    .find(|e| e["id"].as_str() == Some(card_id))
+                    .unwrap()["playAnimation"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            };
+            assert_eq!(anim_for("card_mimic"), "none");
+            assert_eq!(anim_for("vending_machine"), "click");
+            assert_eq!(anim_for("chip_boost"), "center");
+            assert_eq!(anim_for("chip_sapling"), "none");
+        }
+
+        #[test]
+        fn test_reveal_card_modifier_view_emits_player_placeholders_and_clears_on_hand_end() {
+            let mut game = started_players_game(3);
+            let p0_id = game.get_current_turn_player_id();
+            let p0_idx = game.get_player_index(p0_id).unwrap();
+            let p1_id = game.players[(p0_idx + 1) % 3].id;
+            let p2_id = game.players[(p0_idx + 2) % 3].id;
+
+            game.players[p0_idx].special_cards = vec![SpecialCard::RevealCard];
+            game.player_move(
+                p0_id,
+                PlaySpecial {
+                    card: SpecialCard::RevealCard,
+                    target_id: Some(p1_id),
+                    card_index: Some(0),
+                    slot_index: Some(0),
+                },
+            )
+            .unwrap();
+
+            let p0_view = crate::api::view_game_state(&game, p0_id);
+            let p1_view = crate::api::view_game_state(&game, p1_id);
+            let p2_view = crate::api::view_game_state(&game, p2_id);
+
+            let p0_mod = p0_view.modifiers.iter().find(|m| m.id.starts_with("modifier-reveal_card-")).unwrap();
+            assert!(p0_mod.description.starts_with(&format!("Revealed [[player:{}]]'s ", p1_id)));
+            assert!(p0_mod.clears_on_hand_end);
+
+            let p1_mod = p1_view.modifiers.iter().find(|m| m.id.starts_with("modifier-reveal_card-")).unwrap();
+            assert!(p1_mod.description.contains(&format!("revealed by [[player:{}]]", p0_id)));
+            assert!(p1_mod.clears_on_hand_end);
+
+            assert!(!p2_view.modifiers.iter().any(|m| m.id.starts_with("modifier-reveal_card-")));
+        }
+
+        #[test]
+        fn test_static_card_defs_cached_modifier_vars_and_special_state_resets() {
+            for (i, &card) in crate::special::ALL_SPECIAL_CARDS.iter().enumerate() {
+                assert_eq!(card as usize, i);
+                assert!(std::ptr::eq(card.def(), card.def()));
+            }
+
+            let mut game = started_game();
+            let p0_id = game.get_current_turn_player_id();
+            let p0_idx = game.get_player_index(p0_id).unwrap();
+
+            assert!(!game.special.blackjack_active());
+            assert!(!game.special.specials_blocked());
+            assert!(!game.special.raises_blocked());
+            assert!(game.special.invalidated_hands().is_empty());
+            assert!((game.special.gamble_success_chance() - 0.9).abs() < 1e-9);
+
+            game.players[p0_idx].special_cards = vec![
+                SpecialCard::Blackjack,
+                SpecialCard::RaiseBlock,
+                SpecialCard::SpecialBlock,
+                SpecialCard::InvalidateFlush,
+                SpecialCard::ExtraSlot,
+            ];
+            for _ in 0..5 {
+                let card = game.players[p0_idx].special_cards[0];
+                let _ = card.use_card(p0_id, None, None, Some(0), &mut game, &mut Vec::new());
+            }
+
+            assert!(game.special.blackjack_active());
+            assert!(game.special.raises_blocked());
+            assert!(game.special.specials_blocked());
+            assert_eq!(game.special.invalidated_hands(), &[crate::HandType::Flush]);
+            assert_eq!(game.special.extra_special_capacity(p0_id), 1);
+
+            game.special.modifiers.hand_ended();
+            assert!(!game.special.blackjack_active());
+            assert!(game.special.invalidated_hands().is_empty());
+
+            game.end_game();
+            assert_eq!(game.special.extra_special_capacity(p0_id), 0);
+            assert!((game.special.gamble_success_chance() - 0.9).abs() < 1e-9);
+
+            game.initialise().unwrap();
+            assert_eq!(game.special.extra_special_capacity(p0_id), 0);
+            assert!((game.special.gamble_success_chance() - 0.9).abs() < 1e-9);
         }
     }
 
@@ -3749,7 +4403,8 @@ mod tests {
             game.players[0].round_bet = 40;
             game.players[0].card_visibility = vec![vec![game.players[1].id], vec![]];
             game.players[0].special_cards.push(SpecialCard::ChipBoost);
-            game.players[0].extra_special_capacity = 2;
+            let p0_id = game.players[0].id;
+            game.special.set_extra_special_capacity(p0_id, 2);
             game.games_played = game.ctx.round_limit;
             game.end_game();
             assert_eq!(game.round, Round::GameEnd);
@@ -3764,7 +4419,7 @@ mod tests {
                 assert!(p.cards.is_empty());
                 assert!(p.card_visibility.is_empty());
                 assert!(p.special_cards.is_empty());
-                assert_eq!(p.extra_special_capacity, 0);
+                assert_eq!(game.special.extra_special_capacity(p.id), 0);
             }
         }
 
@@ -4123,7 +4778,7 @@ mod tests {
             game.players[p1_idx].special_cards.push(SpecialCard::ChipBoost);
 
             // play owned special card
-            let _ = game.player_move(p1_id, PlaySpecial { card: SpecialCard::ChipBoost, target_id: None, card_index: None });
+            let _ = game.player_move(p1_id, PlaySpecial { card: SpecialCard::ChipBoost, target_id: None, card_index: None, slot_index: None });
 
             assert!(game.players[p1_idx].special_cards.is_empty());
             assert_eq!(game.get_current_turn_player_id(), p1_id, "turn should not change after playing special card");
@@ -4138,7 +4793,7 @@ mod tests {
 
             // player plays special block card
             game.players[p1_idx].special_cards.push(SpecialCard::SpecialBlock);
-            let _ = game.player_move(p1_id, PlaySpecial { card: SpecialCard::SpecialBlock, target_id: None, card_index: None });
+            let _ = game.player_move(p1_id, PlaySpecial { card: SpecialCard::SpecialBlock, target_id: None, card_index: None, slot_index: None });
             make_move_and_end_turn(Call, p1_id, &mut game);
 
             let p2_id = game.get_current_turn_player_id();
@@ -4146,7 +4801,7 @@ mod tests {
 
             // second player attempts to play special card
             game.players[p2_idx].special_cards.push(SpecialCard::ChipBoost);
-            let result = game.player_move(p2_id, PlaySpecial { card: SpecialCard::ChipBoost, target_id: None, card_index: None });
+            let result = game.player_move(p2_id, PlaySpecial { card: SpecialCard::ChipBoost, target_id: None, card_index: None, slot_index: None });
             assert!(result.is_err());
 
             let _ = game.player_move(p2_id, Call);
@@ -4164,7 +4819,7 @@ mod tests {
             let before = game.players[player_index].cards.clone();
             let result = game.player_move(
                 player_id,
-                PlaySpecial { card: SpecialCard::ReplaceCardSelf, target_id: None, card_index: Some(999) },
+                PlaySpecial { card: SpecialCard::ReplaceCardSelf, target_id: None, card_index: Some(999), slot_index: None },
             );
 
             assert!(result.is_err());
@@ -4258,6 +4913,7 @@ mod tests {
                     card: SpecialCard::ChipBoost,
                     target_id: None,
                     card_index: None,
+                    slot_index: None,
                 },
                 &mut events,
             ).unwrap();
@@ -4286,6 +4942,7 @@ mod tests {
                         card: SpecialCard::ChipBoost,
                         target_id: None,
                         card_index: None,
+                        slot_index: None,
                     },
                     &mut events,
                 ),
@@ -4553,7 +5210,8 @@ mod tests {
             let res = game.player_move(p0_id, Action::PlaySpecial { 
                 card: SpecialCard::AnteUp, 
                 target_id: None, 
-                card_index: None 
+                card_index: None,
+                slot_index: None, 
             });
             assert!(res.is_ok());
 
@@ -4610,6 +5268,7 @@ mod tests {
                     card: SpecialCard::ChipBoost,
                     target_id: Some(0),
                     card_index: Some(0),
+                    slot_index: None,
                 },
             );
             assert!(res_with_zero.is_ok(), "Non-targeting special card should succeed even if target_id is Some(0) and player 0 folded");
@@ -4621,6 +5280,7 @@ mod tests {
                     card: SpecialCard::DrawCardCommunity,
                     target_id: None,
                     card_index: None,
+                    slot_index: None,
                 },
             );
             assert!(res_with_none.is_ok(), "Non-targeting special card should succeed with target_id: None");
@@ -4633,6 +5293,7 @@ mod tests {
                     card: SpecialCard::HandSwap,
                     target_id: Some(0),
                     card_index: None,
+                    slot_index: None,
                 },
             );
             assert!(matches!(res_targeting_folded, Err(GameError::InvalidTargetPlayer)));
@@ -4662,6 +5323,7 @@ mod tests {
                         card: SpecialCard::AnteUp,
                         target_id: None,
                         card_index: None,
+                        slot_index: None,
                     },
                 );
                 assert!(res.is_ok());
@@ -4729,7 +5391,7 @@ mod tests {
             let pick_events = game.pick_winner_draft(p0_id, 1).unwrap();
             assert_eq!(game.round, Round::Showdown);
             assert!(game.pending_drafts.is_empty());
-            assert!(pick_events.iter().any(|e| e.actor_id == Some(p0_id) && matches!(e.action, MoveAction::DealSpecial { count: 1 })));
+            assert!(pick_events.iter().any(|e| e.actor_id == Some(p0_id) && matches!(e.action, MoveAction::DealSpecial { count: 1, .. })));
 
             let winner_idx = game.get_player_index(p0_id).unwrap();
             assert_eq!(game.players[winner_idx].special_cards, vec![expected_card]);
@@ -4957,20 +5619,20 @@ mod tests {
             let mut calc_game = get_configured_started_game(2, 0);
             let c0_id = calc_game.players[0].id;
             calc_game.ctx.special_card_limit = 6;
-            assert_eq!(calc_game.player_scavenger_draft_size(c0_id), 0);
-            assert_eq!(calc_game.player_scavenger_draft_luck_multiplier(c0_id), 0.0);
+            assert_eq!(crate::special::player_scavenger_draft_size(&calc_game, c0_id), 0);
+            assert_eq!(crate::special::player_scavenger_draft_luck_multiplier(&calc_game, c0_id), 0.0);
 
             calc_game.players[0].special_cards = vec![SpecialCard::ScavengerArm];
-            assert_eq!(calc_game.player_scavenger_draft_size(c0_id), 2);
-            assert!((calc_game.player_scavenger_draft_luck_multiplier(c0_id) - 0.5).abs() < 1e-9);
+            assert_eq!(crate::special::player_scavenger_draft_size(&calc_game, c0_id), 2);
+            assert!((crate::special::player_scavenger_draft_luck_multiplier(&calc_game, c0_id) - 0.5).abs() < 1e-9);
 
             calc_game.players[0].special_cards.push(SpecialCard::ScavengerArm);
-            assert_eq!(calc_game.player_scavenger_draft_size(c0_id), 3);
-            assert!((calc_game.player_scavenger_draft_luck_multiplier(c0_id) - 0.75).abs() < 1e-9);
+            assert_eq!(crate::special::player_scavenger_draft_size(&calc_game, c0_id), 3);
+            assert!((crate::special::player_scavenger_draft_luck_multiplier(&calc_game, c0_id) - 0.75).abs() < 1e-9);
 
             calc_game.players[0].special_cards.push(SpecialCard::Overdrafter);
-            assert_eq!(calc_game.player_scavenger_draft_size(c0_id), 5);
-            assert!((calc_game.player_scavenger_draft_luck_multiplier(c0_id) - 0.75).abs() < 1e-9);
+            assert_eq!(crate::special::player_scavenger_draft_size(&calc_game, c0_id), 5);
+            assert!((crate::special::player_scavenger_draft_luck_multiplier(&calc_game, c0_id) - 0.75).abs() < 1e-9);
 
             // 2. Contested 3-player showdown:
             //    - p0 wins showdown (3-card Winner Draft)
@@ -5043,7 +5705,7 @@ mod tests {
             assert_eq!(p1_view.winner_draft_options.as_ref().map(|v| v.len()), Some(2));
             assert!(p2_view.winner_draft_options.is_none());
 
-            let expected_p1_pick = p1_view.winner_draft_options.as_ref().unwrap()[0].clone();
+            let expected_p1_pick = p1_view.winner_draft_options.as_ref().unwrap()[0].id.clone();
             let _ = game.pick_winner_draft(p0_id, 0).unwrap();
             assert_eq!(game.round, Round::WinnerDraft);
             let _ = game.pick_winner_draft(p1_id, 0).unwrap();
@@ -5229,12 +5891,12 @@ mod tests {
             let cmd_gs_multi_self = crate::api::parse_console_command(p0_id, "/give_special pot_mult 2").unwrap();
             let (_, ev_gs_multi_self) = game.execute_console_command(cmd_gs_multi_self).unwrap();
             assert_eq!(game.players[0].special_cards.len(), game.ctx.special_card_limit + 3);
-            assert!(ev_gs_multi_self.iter().any(|e| e.actor_id == Some(p0_id) && matches!(e.action, MoveAction::DealSpecial { count: 2 })));
+            assert!(ev_gs_multi_self.iter().any(|e| e.actor_id == Some(p0_id) && matches!(e.action, MoveAction::DealSpecial { count: 2, .. })));
 
             let cmd_gs_multi_p1 = crate::api::parse_console_command(p0_id, &format!("/give_special {} chip_boost 3", p1_id)).unwrap();
             let (_, ev_gs_multi_p1) = game.execute_console_command(cmd_gs_multi_p1).unwrap();
             assert_eq!(game.players[1].special_cards, vec![SpecialCard::ChipBoost; 3]);
-            assert!(ev_gs_multi_p1.iter().any(|e| e.actor_id == Some(p1_id) && matches!(e.action, MoveAction::DealSpecial { count: 3 })));
+            assert!(ev_gs_multi_p1.iter().any(|e| e.actor_id == Some(p1_id) && matches!(e.action, MoveAction::DealSpecial { count: 3, .. })));
 
             // deal_special: default 1 to caller, multi-count to caller, multi-count to explicit player
             let p0_before = game.players[0].special_cards.len();
@@ -5245,13 +5907,13 @@ mod tests {
             let cmd5 = crate::api::parse_console_command(p0_id, "/deal_special 3").unwrap();
             let (_, ev5) = game.execute_console_command(cmd5).unwrap();
             assert_eq!(game.players[0].special_cards.len(), p0_before + 4);
-            assert!(ev5.iter().any(|e| e.actor_id == Some(p0_id) && matches!(e.action, MoveAction::DealSpecial { count: 3 })));
+            assert!(ev5.iter().any(|e| e.actor_id == Some(p0_id) && matches!(e.action, MoveAction::DealSpecial { count: 3, .. })));
 
             let p1_before = game.players[1].special_cards.len();
             let cmd6 = crate::api::parse_console_command(p0_id, &format!("/deal_special {} 2", p1_id)).unwrap();
             let (_, ev6) = game.execute_console_command(cmd6).unwrap();
             assert_eq!(game.players[1].special_cards.len(), p1_before + 2);
-            assert!(ev6.iter().any(|e| e.actor_id == Some(p1_id) && matches!(e.action, MoveAction::DealSpecial { count: 2 })));
+            assert!(ev6.iter().any(|e| e.actor_id == Some(p1_id) && matches!(e.action, MoveAction::DealSpecial { count: 2, .. })));
 
             assert!(crate::api::parse_console_command(p0_id, "/deal_special 0").is_err());
             assert!(crate::api::parse_console_command(p0_id, "/give_special pot_mult 0").is_err());
@@ -5292,12 +5954,12 @@ mod tests {
             game.players[0].special_cards.push(SpecialCard::BetRebate);
             let next_turn = game.get_current_turn_player_id();
             if next_turn == p0_id {
-                let _ = game.player_move(p0_id, PlaySpecial { card: SpecialCard::ChipStipend, target_id: None, card_index: None }).unwrap();
-                let _ = game.player_move(p0_id, PlaySpecial { card: SpecialCard::BetRebate, target_id: None, card_index: None }).unwrap();
+                let _ = game.player_move(p0_id, PlaySpecial { card: SpecialCard::ChipStipend, target_id: None, card_index: None, slot_index: None }).unwrap();
+                let _ = game.player_move(p0_id, PlaySpecial { card: SpecialCard::BetRebate, target_id: None, card_index: None, slot_index: None }).unwrap();
             } else {
                 let _ = game.player_move(p1_id, Call).unwrap();
-                let _ = game.player_move(p0_id, PlaySpecial { card: SpecialCard::ChipStipend, target_id: None, card_index: None }).unwrap();
-                let _ = game.player_move(p0_id, PlaySpecial { card: SpecialCard::BetRebate, target_id: None, card_index: None }).unwrap();
+                let _ = game.player_move(p0_id, PlaySpecial { card: SpecialCard::ChipStipend, target_id: None, card_index: None, slot_index: None }).unwrap();
+                let _ = game.player_move(p0_id, PlaySpecial { card: SpecialCard::BetRebate, target_id: None, card_index: None, slot_index: None }).unwrap();
             }
 
             let expected_total_pool_chips = game.players[0].chips
@@ -5662,11 +6324,9 @@ mod tests {
 
     #[cfg(test)]
     mod ai_tests {
-        use crate::Action::PlaySpecial;
-use crate::ai::{AI, AIType};
+        use crate::ai::{AI, AIType};
         use crate::poker::*;
-        use crate::special::SpecialCard;
-use crate::{Action, ConfigPlayer, DeckType, Game, GameConfig, Round};
+        use crate::{Action, ConfigPlayer, DeckType, Game, GameConfig, Round};
 
         fn get_test_game(player_count: usize, bot_count: usize) -> Game {
             let mut game = Game::new();

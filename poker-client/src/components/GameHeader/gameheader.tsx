@@ -9,7 +9,7 @@ interface GameHeaderProps {
     turnTimeRemaining: number | null;
 }
 
-export const GameHeader: React.FC<GameHeaderProps> = ({
+export const GameHeader: React.FC<GameHeaderProps> = React.memo(({
     roomId,
     gameState,
     config,
@@ -52,4 +52,4 @@ export const GameHeader: React.FC<GameHeaderProps> = ({
             </div>
         </div>
     );
-};
+});

@@ -13,7 +13,7 @@ interface EndGameModalProps {
     backToRoom: () => void;
 }
 
-export const EndGameModal: React.FC<EndGameModalProps> = ({
+export const EndGameModal: React.FC<EndGameModalProps> = React.memo(({
     gameState,
     myId,
     isHost,
@@ -76,4 +76,4 @@ export const EndGameModal: React.FC<EndGameModalProps> = ({
             </PixelBox>
         </div>
     );
-};
+});
