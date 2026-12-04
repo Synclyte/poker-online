@@ -1630,7 +1630,7 @@ mod tests {
             let mut gamble_game = started_game();
             let g0_id = gamble_game.get_current_turn_player_id();
             let g0_idx = gamble_game.get_player_index(g0_id).unwrap();
-            gamble_game.special.modifiers.vars.gamble_success_chance = 0.0;
+            gamble_game.special.gamble_success_chance = 0.0;
             gamble_game.players[g0_idx].chips = 500;
             gamble_game.players[g0_idx].special_cards.push(SpecialCard::ChipGamble);
             let chips_before = gamble_game.players[g0_idx].chips;
@@ -1782,7 +1782,7 @@ mod tests {
             assert!(p0_mods.iter().any(|m| m.id.starts_with("modifier-extra_slot-") && m.name == "Extra Slot (+2)"));
             assert!(p0_mods.iter().any(|m| {
                 m.id == format!("modifier-reveal_card-{}-0-{}-0", p1_id, p0_id)
-                    && m.description.contains(&format!("{{{{player:{}}}}}", p1_id))
+                    && m.description.contains(&format!("[[player:{}]]", p1_id))
             }));
             assert!(p0_mods.iter().any(|m| m.id.starts_with("modifier-pot_multiplier-")));
             assert_eq!(p0_mods.len(), 6);
@@ -1791,7 +1791,7 @@ mod tests {
             assert_eq!(p1_mods.len(), 2);
             assert!(p1_mods.iter().any(|m| {
                 m.id == format!("modifier-reveal_card-{}-0-{}-0", p1_id, p0_id)
-                    && m.description.contains(&format!("{{{{player:{}}}}}", p0_id))
+                    && m.description.contains(&format!("[[player:{}]]", p0_id))
             }));
             assert!(p1_mods.iter().any(|m| m.id.starts_with("modifier-pot_multiplier-")));
 
@@ -4098,7 +4098,7 @@ mod tests {
             }).unwrap();
             assert_eq!(game.players[p0_idx].chips - chips_before_boost, 38);
 
-            game.special.modifiers.vars.gamble_success_chance = 1.0;
+            game.special.gamble_success_chance = 1.0;
             let chips_before_gamble = game.players[p0_idx].chips;
             game.player_move(p0_id, PlaySpecial {
                 card: SpecialCard::ChipGamble,
@@ -4116,7 +4116,7 @@ mod tests {
             let p0_idx = game.get_player_index(p0_id).unwrap();
             let p1_id = game.players[1 - p0_idx].id;
 
-            game.players[p0_idx].extra_special_capacity = 2;
+            game.special.set_extra_special_capacity(p0_id, 2);
             game.players[p0_idx].special_cards = vec![
                 SpecialCard::Recycler,
                 SpecialCard::DraftStar,
@@ -4230,14 +4230,62 @@ mod tests {
             let p2_view = crate::api::view_game_state(&game, p2_id);
 
             let p0_mod = p0_view.modifiers.iter().find(|m| m.id.starts_with("modifier-reveal_card-")).unwrap();
-            assert!(p0_mod.description.starts_with(&format!("Revealed {{{{player:{}}}}}'s ", p1_id)));
+            assert!(p0_mod.description.starts_with(&format!("Revealed [[player:{}]]'s ", p1_id)));
             assert!(p0_mod.clears_on_hand_end);
 
             let p1_mod = p1_view.modifiers.iter().find(|m| m.id.starts_with("modifier-reveal_card-")).unwrap();
-            assert!(p1_mod.description.contains(&format!("revealed by {{{{player:{}}}}}", p0_id)));
+            assert!(p1_mod.description.contains(&format!("revealed by [[player:{}]]", p0_id)));
             assert!(p1_mod.clears_on_hand_end);
 
             assert!(!p2_view.modifiers.iter().any(|m| m.id.starts_with("modifier-reveal_card-")));
+        }
+
+        #[test]
+        fn test_static_card_defs_cached_modifier_vars_and_special_state_resets() {
+            for (i, &card) in crate::special::ALL_SPECIAL_CARDS.iter().enumerate() {
+                assert_eq!(card as usize, i);
+                assert!(std::ptr::eq(card.def(), card.def()));
+            }
+
+            let mut game = started_game();
+            let p0_id = game.get_current_turn_player_id();
+            let p0_idx = game.get_player_index(p0_id).unwrap();
+
+            assert!(!game.special.blackjack_active());
+            assert!(!game.special.specials_blocked());
+            assert!(!game.special.raises_blocked());
+            assert!(game.special.invalidated_hands().is_empty());
+            assert!((game.special.gamble_success_chance() - 0.9).abs() < 1e-9);
+
+            game.players[p0_idx].special_cards = vec![
+                SpecialCard::Blackjack,
+                SpecialCard::RaiseBlock,
+                SpecialCard::SpecialBlock,
+                SpecialCard::InvalidateFlush,
+                SpecialCard::ExtraSlot,
+            ];
+            for _ in 0..5 {
+                let card = game.players[p0_idx].special_cards[0];
+                let _ = card.use_card(p0_id, None, None, Some(0), &mut game, &mut Vec::new());
+            }
+
+            assert!(game.special.blackjack_active());
+            assert!(game.special.raises_blocked());
+            assert!(game.special.specials_blocked());
+            assert_eq!(game.special.invalidated_hands(), &[crate::HandType::Flush]);
+            assert_eq!(game.special.extra_special_capacity(p0_id), 1);
+
+            game.special.modifiers.hand_ended();
+            assert!(!game.special.blackjack_active());
+            assert!(game.special.invalidated_hands().is_empty());
+
+            game.end_game();
+            assert_eq!(game.special.extra_special_capacity(p0_id), 0);
+            assert!((game.special.gamble_success_chance() - 0.9).abs() < 1e-9);
+
+            game.initialise().unwrap();
+            assert_eq!(game.special.extra_special_capacity(p0_id), 0);
+            assert!((game.special.gamble_success_chance() - 0.9).abs() < 1e-9);
         }
     }
 
@@ -4355,7 +4403,8 @@ mod tests {
             game.players[0].round_bet = 40;
             game.players[0].card_visibility = vec![vec![game.players[1].id], vec![]];
             game.players[0].special_cards.push(SpecialCard::ChipBoost);
-            game.players[0].extra_special_capacity = 2;
+            let p0_id = game.players[0].id;
+            game.special.set_extra_special_capacity(p0_id, 2);
             game.games_played = game.ctx.round_limit;
             game.end_game();
             assert_eq!(game.round, Round::GameEnd);
@@ -4370,7 +4419,7 @@ mod tests {
                 assert!(p.cards.is_empty());
                 assert!(p.card_visibility.is_empty());
                 assert!(p.special_cards.is_empty());
-                assert_eq!(p.extra_special_capacity, 0);
+                assert_eq!(game.special.extra_special_capacity(p.id), 0);
             }
         }
 

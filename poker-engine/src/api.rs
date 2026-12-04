@@ -655,8 +655,8 @@ fn convert_to_cardview(c: &ExpandedCard) -> CardView {
 pub(crate) fn view_game_state(game: &Game, viewer_id: usize) -> GameState {
     let is_showdown = game.round == Round::Showdown || game.round == Round::WinnerDraft;
     let blackjack_active = game.special.blackjack_active();
-    let invalidated_hands = if blackjack_active {
-        Vec::new()
+    let invalidated_hands: &[crate::HandType] = if blackjack_active {
+        &[]
     } else {
         game.special.invalidated_hands()
     };
@@ -703,7 +703,7 @@ pub(crate) fn view_game_state(game: &Game, viewer_id: usize) -> GameState {
                 }
             } else {
                 let full_cards = [&game.community[..], &p.cards[..]].concat();
-                let hand_eval = Hand::new(&full_cards, &game.ctx.hand_fns, &invalidated_hands, game.ctx.hand_size);
+                let hand_eval = Hand::new(&full_cards, &game.ctx.hand_fns, invalidated_hands, game.ctx.hand_size);
                 hand_eval.hand_type.to_string()
             }
         } else {

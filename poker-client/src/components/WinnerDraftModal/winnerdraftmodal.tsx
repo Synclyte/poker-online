@@ -12,7 +12,7 @@ interface WinnerDraftModalProps {
     onSkip: () => void;
 }
 
-export const WinnerDraftModal: React.FC<WinnerDraftModalProps> = ({
+export const WinnerDraftModal: React.FC<WinnerDraftModalProps> = React.memo(({
     options,
     timeRemaining,
     boxBorderColour,
@@ -83,4 +83,4 @@ export const WinnerDraftModal: React.FC<WinnerDraftModalProps> = ({
             </PixelBox>
         </div>
     );
-};
+});

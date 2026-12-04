@@ -131,7 +131,6 @@ pub(crate) struct Player {
     cards: Vec<ExpandedCard>,
     card_visibility: Vec<Vec<usize>>,
     special_cards: Vec<SpecialCard>,
-    pub(crate) extra_special_capacity: usize,
     id: usize,
     acted: bool,
     turn_ended: bool,
@@ -148,7 +147,6 @@ impl Player {
             cards: Vec::new(), 
             card_visibility: Vec::new(), 
             special_cards: Vec::new(), 
-            extra_special_capacity: 0,
             id, 
             acted: false, 
             turn_ended: false, 
@@ -622,7 +620,6 @@ impl Game {
             p.cards = Vec::new();
             p.card_visibility.clear();
             p.special_cards = Vec::new();
-            p.extra_special_capacity = 0;
         });
 
         self.deck = self.ctx.deck_type.get_associated_deck();
@@ -1481,7 +1478,7 @@ impl Game {
                 .filter(|p| !p.folded)
                 .map(|p| {
                     let cards = [&self.community[..], &p.cards[..]].concat();
-                    (p.id, Hand::new(&cards, &self.ctx.hand_fns, &invalid_hands, self.ctx.hand_size))
+                    (p.id, Hand::new(&cards, &self.ctx.hand_fns, invalid_hands, self.ctx.hand_size))
                 }).collect();
 
             if let Some((_, winning_hand)) = hands.iter().max_by(|(_, a), (_, b)| a.cmp(b)) {
@@ -1642,7 +1639,7 @@ impl Game {
         } else {
             self.ctx
                 .special_card_limit
-                .saturating_add(self.players[player_index].extra_special_capacity)
+                .saturating_add(self.special.extra_special_capacity(self.players[player_index].id))
         }
     }
 

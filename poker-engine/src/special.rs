@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ExpandedCard, Game, GameError, HandType, MoveAction, MoveEvent, Rank, Suit, poker::{Card, Hand}};
 
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub(crate) struct SpecialState {
     pub(crate) modifiers: RoundModifiers,
     pub(crate) rounds_since_ante_up: u32,
@@ -19,6 +19,24 @@ pub(crate) struct SpecialState {
     pub(crate) last_played_consumable: Option<SpecialCard>,
     pub(crate) sapling_multipliers_tenths: HashMap<usize, Vec<u32>>,
     pub(crate) vending_stock: HashMap<usize, usize>,
+    pub(crate) extra_special_capacity: HashMap<usize, usize>,
+    pub(crate) gamble_success_chance: f64,
+}
+impl Default for SpecialState {
+    fn default() -> Self {
+        Self {
+            modifiers: RoundModifiers::default(),
+            rounds_since_ante_up: 0,
+            ante_up_drawn_this_hand: false,
+            hand_bets: HashMap::new(),
+            recycler_uses_this_hand: HashMap::new(),
+            last_played_consumable: None,
+            sapling_multipliers_tenths: HashMap::new(),
+            vending_stock: HashMap::new(),
+            extra_special_capacity: HashMap::new(),
+            gamble_success_chance: 0.9,
+        }
+    }
 }
 impl SpecialState {
     pub(crate) fn active_modifiers(&self) -> &[Modifier] {
@@ -34,6 +52,25 @@ impl SpecialState {
             self.vending_stock.remove(&player_id);
         } else {
             self.vending_stock.insert(player_id, stock);
+        }
+    }
+
+    pub(crate) fn extra_special_capacity(&self, player_id: usize) -> usize {
+        self.extra_special_capacity.get(&player_id).copied().unwrap_or(0)
+    }
+
+    pub(crate) fn add_extra_special_capacity(&mut self, player_id: usize, delta: usize) {
+        if delta > 0 {
+            *self.extra_special_capacity.entry(player_id).or_insert(0) += delta;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_extra_special_capacity(&mut self, player_id: usize, capacity: usize) {
+        if capacity == 0 {
+            self.extra_special_capacity.remove(&player_id);
+        } else {
+            self.extra_special_capacity.insert(player_id, capacity);
         }
     }
 
@@ -53,7 +90,7 @@ impl SpecialState {
     }
 
     pub(crate) fn gamble_success_chance(&self) -> f64 {
-        self.modifiers.vars.gamble_success_chance
+        self.gamble_success_chance
     }
 
     pub(crate) fn draft_luck_multiplier(&self) -> f64 {
@@ -81,7 +118,7 @@ impl SpecialState {
         self.modifiers.raises_blocked()
     }
 
-    pub(crate) fn invalidated_hands(&self) -> Vec<HandType> {
+    pub(crate) fn invalidated_hands(&self) -> &[HandType] {
         self.modifiers.invalidated_hands()
     }
 }
@@ -110,7 +147,22 @@ pub(crate) enum GameEvent {
 }
 
 fn dispatch_held_card_events(event: &GameEvent, game: &mut Game, move_events: &mut Vec<MoveEvent>) {
-    for &card in &ALL_SPECIAL_CARDS {
+    let mut held_cards = [false; ALL_SPECIAL_CARDS.len()];
+    let mut any_held = false;
+    for player in &game.players {
+        for &card in &player.special_cards {
+            held_cards[card as usize] = true;
+            any_held = true;
+        }
+    }
+    if !any_held {
+        return;
+    }
+
+    for &card in ON_EVENT_CARDS.as_slice() {
+        if !held_cards[card as usize] {
+            continue;
+        }
         let Some(hook) = card.def().on_event else {
             continue;
         };
@@ -124,7 +176,7 @@ fn dispatch_held_card_events(event: &GameEvent, game: &mut Game, move_events: &m
 }
 
 fn dispatch_global_card_events(event: &GameEvent, game: &mut Game, move_events: &mut Vec<MoveEvent>) {
-    for &card in &ALL_SPECIAL_CARDS {
+    for &card in GLOBAL_EVENT_CARDS.as_slice() {
         if let Some(hook) = card.def().on_global_event {
             hook(event, game, move_events);
         }
@@ -396,6 +448,8 @@ pub(crate) fn on_event(event: GameEvent, game: &mut Game, move_events: &mut Vec<
             game.special.last_played_consumable = None;
             game.special.sapling_multipliers_tenths.clear();
             game.special.vending_stock.clear();
+            game.special.extra_special_capacity.clear();
+            game.special.gamble_success_chance = 0.9;
         }
         GameEvent::SpecialPlayed { card, .. } => {
             if card.def().tracks_as_last_consumable {
@@ -480,6 +534,11 @@ impl RoundModifiers {
     pub(crate) fn recompute_vars(&mut self) {
         let mut pot_mult = 1.0;
         let mut ante_uses: usize = 0;
+        let mut blackjack_active = false;
+        let mut specials_blocked = false;
+        let mut raises_blocked = false;
+        let mut invalidated_hands = [HandType::None; 11];
+        let mut invalidated_hands_len = 0usize;
 
         for m in &self.active {
             match m.effect {
@@ -489,12 +548,34 @@ impl RoundModifiers {
                 ModifierEffect::AnteMultiplier { uses, .. } => {
                     ante_uses += uses;
                 }
+                ModifierEffect::BlackjackScoring => {
+                    blackjack_active = true;
+                }
+                ModifierEffect::SpecialsBlocked => {
+                    specials_blocked = true;
+                }
+                ModifierEffect::RaisesBlocked => {
+                    raises_blocked = true;
+                }
+                ModifierEffect::InvalidateHand(hand) => {
+                    if !invalidated_hands[..invalidated_hands_len].contains(&hand)
+                        && invalidated_hands_len < invalidated_hands.len()
+                    {
+                        invalidated_hands[invalidated_hands_len] = hand;
+                        invalidated_hands_len += 1;
+                    }
+                }
                 _ => {}
             }
         }
 
         self.vars.pot_multiplier = pot_mult;
         self.vars.ante_multiplier = ante_multiplier_for_uses(ante_uses);
+        self.vars.blackjack_active = blackjack_active;
+        self.vars.specials_blocked = specials_blocked;
+        self.vars.raises_blocked = raises_blocked;
+        self.vars.invalidated_hands = invalidated_hands;
+        self.vars.invalidated_hands_len = invalidated_hands_len;
     }
 
     pub(crate) fn player_turn(&mut self, player_id: usize) -> Vec<Modifier> {
@@ -601,22 +682,19 @@ impl RoundModifiers {
     } 
 
     pub(crate) fn blackjack_active(&self) -> bool {
-        self.active.iter().any(|m| matches!(m.effect, ModifierEffect::BlackjackScoring))
+        self.vars.blackjack_active
     }
 
     pub(crate) fn specials_blocked(&self) -> bool {
-        self.active.iter().any(|m| matches!(m.effect, ModifierEffect::SpecialsBlocked))
+        self.vars.specials_blocked
     }
 
     pub(crate) fn raises_blocked(&self) -> bool {
-        self.active.iter().any(|m| matches!(m.effect, ModifierEffect::RaisesBlocked))
+        self.vars.raises_blocked
     }
 
-    pub(crate) fn invalidated_hands(&self) -> Vec<HandType> {
-        self.active.iter().filter_map(|m| match m.effect {
-            ModifierEffect::InvalidateHand(hand) => Some(hand),
-            _ => None,
-        }).collect()
+    pub(crate) fn invalidated_hands(&self) -> &[HandType] {
+        self.vars.invalidated_hands()
     }
 
     fn combine_or_add_modifiers(&mut self, modifier: Modifier, stack_mode: StackMode) {
@@ -791,14 +869,27 @@ impl RoundModifiers {
 pub(crate) struct ModifierVars {
     pub pot_multiplier: f64,
     pub ante_multiplier: f64,
-    pub gamble_success_chance: f64,
+    pub blackjack_active: bool,
+    pub specials_blocked: bool,
+    pub raises_blocked: bool,
+    invalidated_hands: [HandType; 11],
+    invalidated_hands_len: usize,
+}
+impl ModifierVars {
+    pub(crate) fn invalidated_hands(&self) -> &[HandType] {
+        &self.invalidated_hands[..self.invalidated_hands_len]
+    }
 }
 impl Default for ModifierVars {
     fn default() -> Self {
-        Self { 
-            pot_multiplier: 1.0, 
-            ante_multiplier: 1.0, 
-            gamble_success_chance: 0.9,
+        Self {
+            pot_multiplier: 1.0,
+            ante_multiplier: 1.0,
+            blackjack_active: false,
+            specials_blocked: false,
+            raises_blocked: false,
+            invalidated_hands: [HandType::None; 11],
+            invalidated_hands_len: 0,
         }
     }
 }
@@ -1015,12 +1106,20 @@ pub(crate) enum StackMode {
     Separate,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResolvedTarget {
+    None,
+    SelfCard { card_index: usize },
+    CommunityCard { card_index: usize },
+    OpponentPlayer { target_id: usize, target_idx: usize },
+    OpponentCard { target_id: usize, target_idx: usize, card_index: usize },
+}
+
 pub(crate) struct UseContext<'a> {
     pub player_id: usize,
     pub player_idx: usize,
     pub self_idx: usize,
-    pub target_id: usize,
-    pub card_index: usize,
+    pub target: ResolvedTarget,
     pub stack_mode: StackMode,
     pub game: &'a mut Game,
     pub events: &'a mut Vec<MoveEvent>,
@@ -1757,9 +1856,72 @@ pub(crate) const ALL_SPECIAL_CARDS: [SpecialCard; 57] = [
     SpecialCard::CardMimic,
 ];
 
-impl SpecialCard {
-    pub(crate) fn def(self) -> CardDef {
-        match self {
+const CARD_DEFS: [CardDef; ALL_SPECIAL_CARDS.len()] = {
+    let mut defs = [DEFAULT_CONSUMABLE; ALL_SPECIAL_CARDS.len()];
+    let mut i = 0;
+    while i < ALL_SPECIAL_CARDS.len() {
+        let card = ALL_SPECIAL_CARDS[i];
+        assert!(card as usize == i);
+        defs[i] = build_card_def(card);
+        i += 1;
+    }
+    defs
+};
+
+struct CardIndexList {
+    items: [SpecialCard; ALL_SPECIAL_CARDS.len()],
+    len: usize,
+}
+impl CardIndexList {
+    fn as_slice(&self) -> &[SpecialCard] {
+        &self.items[..self.len]
+    }
+}
+
+const ON_EVENT_CARDS: CardIndexList = {
+    let mut items = [SpecialCard::ReplaceCardSelf; ALL_SPECIAL_CARDS.len()];
+    let mut len = 0;
+    let mut i = 0;
+    while i < ALL_SPECIAL_CARDS.len() {
+        if CARD_DEFS[i].on_event.is_some() {
+            items[len] = ALL_SPECIAL_CARDS[i];
+            len += 1;
+        }
+        i += 1;
+    }
+    CardIndexList { items, len }
+};
+
+const GLOBAL_EVENT_CARDS: CardIndexList = {
+    let mut items = [SpecialCard::ReplaceCardSelf; ALL_SPECIAL_CARDS.len()];
+    let mut len = 0;
+    let mut i = 0;
+    while i < ALL_SPECIAL_CARDS.len() {
+        if CARD_DEFS[i].on_global_event.is_some() {
+            items[len] = ALL_SPECIAL_CARDS[i];
+            len += 1;
+        }
+        i += 1;
+    }
+    CardIndexList { items, len }
+};
+
+const HELD_VIEW_CARDS: CardIndexList = {
+    let mut items = [SpecialCard::ReplaceCardSelf; ALL_SPECIAL_CARDS.len()];
+    let mut len = 0;
+    let mut i = 0;
+    while i < ALL_SPECIAL_CARDS.len() {
+        if CARD_DEFS[i].held_modifier_view.is_some() {
+            items[len] = ALL_SPECIAL_CARDS[i];
+            len += 1;
+        }
+        i += 1;
+    }
+    CardIndexList { items, len }
+};
+
+const fn build_card_def(card: SpecialCard) -> CardDef {
+    match card {
             SpecialCard::ReplaceCardSelf => CardDef {
                 rarity: SpecialCardRarity::Uncommon,
                 id: "replace_card_self",
@@ -1769,9 +1931,12 @@ impl SpecialCard {
                 target: TargetKind::SelfCard,
                 pools: &[CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
                 on_use: |ctx| {
+                    let ResolvedTarget::SelfCard { card_index } = ctx.target else {
+                        return Err(GameError::CardIndexInvalid);
+                    };
                     let reference_card = ctx.game.players[ctx.player_idx]
                         .cards
-                        .get(ctx.card_index)
+                        .get(card_index)
                         .copied()
                         .or_else(|| ctx.game.community.last().copied());
                     let card = draw_deck_card(
@@ -1782,8 +1947,8 @@ impl SpecialCard {
                         reference_card,
                         ctx.events,
                     );
-                    ctx.game.replace_hole_card(ctx.player_id, ctx.card_index, card, ctx.events)?;
-                    clear_hole_card_reveals(ctx.game, ctx.player_id, ctx.card_index);
+                    ctx.game.replace_hole_card(ctx.player_id, card_index, card, ctx.events)?;
+                    clear_hole_card_reveals(ctx.game, ctx.player_id, card_index);
                     Ok(())
                 },
                 ..DEFAULT_CONSUMABLE
@@ -1813,9 +1978,12 @@ impl SpecialCard {
                 target: TargetKind::CommunityCard,
                 pools: &[CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
                 on_use: |ctx| {
+                    let ResolvedTarget::CommunityCard { card_index } = ctx.target else {
+                        return Err(GameError::CardIndexInvalid);
+                    };
                     let reference_card = ctx.game.community.last().copied();
                     let card = draw_deck_card(ctx.game, DrawTarget::Community, reference_card, ctx.events);
-                    ctx.game.replace_community_card(ctx.card_index, card, ctx.events)
+                    ctx.game.replace_community_card(card_index, card, ctx.events)
                 },
                 ..DEFAULT_CONSUMABLE
             },
@@ -1827,7 +1995,12 @@ impl SpecialCard {
                 roles: &[CardRole::Board],
                 target: TargetKind::CommunityCard,
                 pools: &[CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
-                on_use: |ctx| ctx.game.remove_community_card(ctx.card_index, ctx.events),
+                on_use: |ctx| {
+                    let ResolvedTarget::CommunityCard { card_index } = ctx.target else {
+                        return Err(GameError::CardIndexInvalid);
+                    };
+                    ctx.game.remove_community_card(card_index, ctx.events)
+                },
                 ..DEFAULT_CONSUMABLE
             },
             SpecialCard::DrawCardCommunity => CardDef {
@@ -1853,17 +2026,19 @@ impl SpecialCard {
                 stack_mode: StackMode::Separate,
                 pools: &[CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
                 on_use: |ctx| {
-                    let t_idx = ctx.game.get_player_index(ctx.target_id).unwrap_or(0);
-                    let t_p = &mut ctx.game.players[t_idx];
-                    if t_p.card_visibility[ctx.card_index].contains(&ctx.player_id) {
+                    let ResolvedTarget::OpponentCard { target_id, target_idx, card_index } = ctx.target else {
+                        return Err(GameError::InvalidTargetPlayer);
+                    };
+                    let t_p = &mut ctx.game.players[target_idx];
+                    if t_p.card_visibility[card_index].contains(&ctx.player_id) {
                         return Err(GameError::CardAlreadyVisible);
                     }
-                    t_p.card_visibility[ctx.card_index].push(ctx.player_id);
+                    t_p.card_visibility[card_index].push(ctx.player_id);
                     ctx.game.special.modifiers.combine_or_add_modifiers(
                         Modifier {
                             effect: ModifierEffect::RevealCard {
-                                target_id: ctx.target_id,
-                                card_index: ctx.card_index,
+                                target_id,
+                                card_index,
                                 viewer_id: ctx.player_id,
                             },
                             expiry: ModifierExpiry::OnHandEnd { count: 1 },
@@ -1874,8 +2049,8 @@ impl SpecialCard {
                     ctx.events.push(MoveEvent {
                         actor_id: Some(ctx.player_id),
                         action: MoveAction::RevealCard {
-                            target_id: ctx.target_id,
-                            card_index: ctx.card_index,
+                            target_id,
+                            card_index,
                         },
                         private: true,
                     });
@@ -2027,7 +2202,7 @@ impl SpecialCard {
                     if ctx.game.ctx.rng.random_bool(ctx.game.special.gamble_success_chance()) {
                         let base_gain = chip_gamble_payout(ctx.game);
                         ctx.game.grant_chips(ctx.player_idx, base_gain, false, ctx.events);
-                        ctx.game.special.modifiers.vars.gamble_success_chance *= 0.9;
+                        ctx.game.special.gamble_success_chance *= 0.9;
                     } else {
                         withdraw_bet(ctx.player_id, ctx.player_idx, ctx.game, ctx.events);
                         let lost = {
@@ -2355,15 +2530,17 @@ impl SpecialCard {
                 target: TargetKind::OpponentPlayer,
                 pools: &[CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
                 on_use: |ctx| {
-                    let t_idx = ctx.game.get_player_index(ctx.target_id).unwrap_or(0);
+                    let ResolvedTarget::OpponentPlayer { target_id, target_idx: t_idx } = ctx.target else {
+                        return Err(GameError::InvalidTargetPlayer);
+                    };
                     let target = &ctx.game.players[t_idx];
                     let invalidated = ctx.game.special.invalidated_hands();
                     let target_cards: Vec<ExpandedCard> = [&ctx.game.community[..], &target.cards[..]].concat();
-                    let target_hand = Hand::new(&target_cards, &ctx.game.ctx.hand_fns, &invalidated, ctx.game.ctx.hand_size);
+                    let target_hand = Hand::new(&target_cards, &ctx.game.ctx.hand_fns, invalidated, ctx.game.ctx.hand_size);
 
                     let player = &ctx.game.players[ctx.player_idx];
                     let player_cards: Vec<ExpandedCard> = [&ctx.game.community[..], &player.cards[..]].concat();
-                    let player_hand = Hand::new(&player_cards, &ctx.game.ctx.hand_fns, &invalidated, ctx.game.ctx.hand_size);
+                    let player_hand = Hand::new(&player_cards, &ctx.game.ctx.hand_fns, invalidated, ctx.game.ctx.hand_size);
 
                     if player_hand > target_hand {
                         if ctx.player_idx != t_idx {
@@ -2382,15 +2559,15 @@ impl SpecialCard {
                             vis.retain(|&id| id != ctx.player_id);
                         }
                         for vis in &mut ctx.game.players[t_idx].card_visibility {
-                            vis.retain(|&id| id != ctx.target_id);
+                            vis.retain(|&id| id != target_id);
                         }
 
                         for m in &mut ctx.game.special.modifiers.active {
-                            if let ModifierEffect::RevealCard { target_id, .. } = &mut m.effect {
-                                if *target_id == ctx.player_id {
-                                    *target_id = ctx.target_id;
-                                } else if *target_id == ctx.target_id {
-                                    *target_id = ctx.player_id;
+                            if let ModifierEffect::RevealCard { target_id: mod_target_id, .. } = &mut m.effect {
+                                if *mod_target_id == ctx.player_id {
+                                    *mod_target_id = target_id;
+                                } else if *mod_target_id == target_id {
+                                    *mod_target_id = ctx.player_id;
                                 }
                             }
                         }
@@ -2403,7 +2580,7 @@ impl SpecialCard {
 
                         ctx.events.push(MoveEvent {
                             actor_id: Some(ctx.player_id),
-                            action: MoveAction::SwapHands { target_id: ctx.target_id },
+                            action: MoveAction::SwapHands { target_id },
                             private: false,
                         });
 
@@ -2428,7 +2605,10 @@ impl SpecialCard {
                 target: TargetKind::CommunityCard,
                 pools: &[CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
                 on_use: |ctx| {
-                    ctx.game.replace_community_card(ctx.card_index, ExpandedCard::get_joker(), ctx.events)
+                    let ResolvedTarget::CommunityCard { card_index } = ctx.target else {
+                        return Err(GameError::CardIndexInvalid);
+                    };
+                    ctx.game.replace_community_card(card_index, ExpandedCard::get_joker(), ctx.events)
                 },
                 ..DEFAULT_CONSUMABLE
             },
@@ -2464,13 +2644,17 @@ impl SpecialCard {
                 target: TargetKind::SelfOrCommunityCard,
                 pools: &[CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
                 on_use: |ctx| {
-                    let is_self_target = ctx.target_id == ctx.player_id;
+                    let (is_self_target, card_index) = match ctx.target {
+                        ResolvedTarget::SelfCard { card_index } => (true, card_index),
+                        ResolvedTarget::CommunityCard { card_index } => (false, card_index),
+                        _ => return Err(GameError::CardIndexInvalid),
+                    };
                     let target_card = if is_self_target {
                         ctx.game.players[ctx.player_idx]
                             .cards
-                            .get_mut(ctx.card_index)
+                            .get_mut(card_index)
                     } else {
-                        ctx.game.community.get_mut(ctx.card_index)
+                        ctx.game.community.get_mut(card_index)
                     }
                     .ok_or(GameError::CardIndexInvalid)?;
                     match target_card {
@@ -2492,13 +2676,13 @@ impl SpecialCard {
                     if is_self_target {
                         ctx.events.push(MoveEvent {
                             actor_id: Some(ctx.player_id),
-                            action: MoveAction::ReplaceHole { index: ctx.card_index },
+                            action: MoveAction::ReplaceHole { index: card_index },
                             private: false,
                         });
                     } else {
                         ctx.events.push(MoveEvent {
                             actor_id: None,
-                            action: MoveAction::ReplaceCommunity { index: ctx.card_index },
+                            action: MoveAction::ReplaceCommunity { index: card_index },
                             private: false,
                         });
                     }
@@ -2515,18 +2699,21 @@ impl SpecialCard {
                 target: TargetKind::SelfCard,
                 pools: &[CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
                 on_use: |ctx| {
+                    let ResolvedTarget::SelfCard { card_index } = ctx.target else {
+                        return Err(GameError::CardIndexInvalid);
+                    };
                     let cards = &ctx.game.players[ctx.player_idx].cards;
-                    if ctx.card_index >= cards.len() {
+                    if card_index >= cards.len() {
                         return Err(GameError::CardIndexInvalid);
                     }
-                    if !matches!(cards[ctx.card_index], ExpandedCard::PlayingCard(_)) {
+                    if !matches!(cards[card_index], ExpandedCard::PlayingCard(_)) {
                         return Err(GameError::InvalidAction);
                     }
                     let other_suits: Vec<Suit> = cards
                         .iter()
                         .enumerate()
                         .filter_map(|(i, c)| {
-                            if i != ctx.card_index {
+                            if i != card_index {
                                 if let ExpandedCard::PlayingCard(card) = c {
                                     if card.suit != Suit::Suitless {
                                         return Some(card.suit);
@@ -2540,13 +2727,13 @@ impl SpecialCard {
                         return Err(GameError::InvalidAction);
                     }
                     let chosen_suit = other_suits[ctx.game.ctx.rng.random_range(0..other_suits.len())];
-                    if let ExpandedCard::PlayingCard(card) = &mut ctx.game.players[ctx.player_idx].cards[ctx.card_index]
+                    if let ExpandedCard::PlayingCard(card) = &mut ctx.game.players[ctx.player_idx].cards[card_index]
                     {
                         card.suit = chosen_suit;
                     }
                     ctx.events.push(MoveEvent {
                         actor_id: Some(ctx.player_id),
-                        action: MoveAction::ReplaceHole { index: ctx.card_index },
+                        action: MoveAction::ReplaceHole { index: card_index },
                         private: false,
                     });
                     Ok(())
@@ -2720,7 +2907,7 @@ impl SpecialCard {
                 stack_mode: StackMode::Effect,
                 pools: &[CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
                 on_use: |ctx| {
-                    ctx.game.players[ctx.player_idx].extra_special_capacity += 1;
+                    ctx.game.special.add_extra_special_capacity(ctx.player_id, 1);
                     ctx.game.special.modifiers.combine_or_add_modifiers(
                         Modifier {
                             effect: ModifierEffect::ExtraSlot {
@@ -3432,6 +3619,11 @@ impl SpecialCard {
                 ..DEFAULT_CONSUMABLE
             },
         }
+}
+
+impl SpecialCard {
+    pub(crate) fn def(self) -> &'static CardDef {
+        &CARD_DEFS[self as usize]
     }
 
     pub(crate) fn rarity(self) -> SpecialCardRarity {
@@ -3470,8 +3662,6 @@ impl SpecialCard {
         if self.is_held() && !self.is_usable_held() {
             return Err(GameError::HeldCardNotUsable);
         }
-        let t_id = target_id.unwrap_or(usize::MAX);
-        let c_index = card_index.unwrap_or(usize::MAX);
 
         let player_idx = game
             .get_player_index(player_id)
@@ -3501,54 +3691,60 @@ impl SpecialCard {
 
         let def = self.def();
 
-        match def.target {
-            TargetKind::None => {}
+        let target = match def.target {
+            TargetKind::None => ResolvedTarget::None,
             TargetKind::SelfCard => {
+                let c_index = card_index.ok_or(GameError::CardIndexInvalid)?;
                 check_player_owns_card(player_idx, c_index, game)?;
+                ResolvedTarget::SelfCard { card_index: c_index }
             }
             TargetKind::CommunityCard => {
+                let c_index = card_index.ok_or(GameError::CardIndexInvalid)?;
                 if c_index >= game.community.len() {
                     return Err(GameError::CardIndexInvalid);
                 }
+                ResolvedTarget::CommunityCard { card_index: c_index }
             }
-            TargetKind::SelfOrCommunityCard => {
-                if t_id == player_id {
+            TargetKind::SelfOrCommunityCard => match target_id {
+                Some(t_id) if t_id == player_id => {
+                    let c_index = card_index.ok_or(GameError::CardIndexInvalid)?;
                     check_player_owns_card(player_idx, c_index, game)?;
-                } else if t_id == usize::MAX {
+                    ResolvedTarget::SelfCard { card_index: c_index }
+                }
+                None => {
+                    let c_index = card_index.ok_or(GameError::CardIndexInvalid)?;
                     if c_index >= game.community.len() {
                         return Err(GameError::CardIndexInvalid);
                     }
-                } else {
-                    return Err(GameError::InvalidTargetPlayer);
+                    ResolvedTarget::CommunityCard { card_index: c_index }
                 }
-            }
+                Some(_) => return Err(GameError::InvalidTargetPlayer),
+            },
             TargetKind::OpponentPlayer => {
-                if t_id == usize::MAX || t_id == player_id {
-                    return Err(GameError::InvalidTargetPlayer);
-                }
+                let t_id = target_id.filter(|&id| id != player_id).ok_or(GameError::InvalidTargetPlayer)?;
                 let t_idx = game.get_player_index(t_id).map_err(|_| GameError::InvalidTargetPlayer)?;
                 if game.players[t_idx].folded {
                     return Err(GameError::InvalidTargetPlayer);
                 }
+                ResolvedTarget::OpponentPlayer { target_id: t_id, target_idx: t_idx }
             }
             TargetKind::OpponentCard => {
-                if t_id == usize::MAX || t_id == player_id {
-                    return Err(GameError::InvalidTargetPlayer);
-                }
+                let t_id = target_id.filter(|&id| id != player_id).ok_or(GameError::InvalidTargetPlayer)?;
                 let t_idx = game.get_player_index(t_id).map_err(|_| GameError::InvalidTargetPlayer)?;
                 if game.players[t_idx].folded {
                     return Err(GameError::InvalidTargetPlayer);
                 }
+                let c_index = card_index.ok_or(GameError::CardIndexInvalid)?;
                 check_player_owns_card(t_idx, c_index, game)?;
+                ResolvedTarget::OpponentCard { target_id: t_id, target_idx: t_idx, card_index: c_index }
             }
-        }
+        };
 
         (def.on_use)(UseContext {
             player_id,
             player_idx,
             self_idx,
-            target_id: t_id,
-            card_index: c_index,
+            target,
             stack_mode: def.stack_mode,
             game,
             events,
@@ -3830,12 +4026,12 @@ pub(crate) fn visible_modifier_views(
                     .and_then(|p| p.cards.get(card_index));
                 let card_name = format_expanded_card_name(revealed_card);
                 let description = if revealer_id == viewer_id {
-                    format!("Revealed {{{{player:{}}}}}'s {}", target_id, card_name)
+                    format!("Revealed [[player:{}]]'s {}", target_id, card_name)
                 } else if target_id == viewer_id {
-                    format!("Your {} was revealed by {{{{player:{}}}}}", card_name, revealer_id)
+                    format!("Your {} was revealed by [[player:{}]]", card_name, revealer_id)
                 } else {
                     format!(
-                        "{{{{player:{}}}}}'s {} was revealed by {{{{player:{}}}}}",
+                        "[[player:{}]]'s {} was revealed by [[player:{}]]",
                         target_id, card_name, revealer_id
                     )
                 };
@@ -3978,6 +4174,7 @@ pub(crate) fn visible_modifier_views(
                         "discard",
                     ),
                 };
+                
                 (
                     name.to_string(),
                     description.to_string(),
@@ -4003,19 +4200,26 @@ pub(crate) fn visible_modifier_views(
     }
 
     if let Ok(idx) = game.get_player_index(viewer_id) {
-        for &card in &ALL_SPECIAL_CARDS {
-            let Some(build_view) = card.def().held_modifier_view else {
-                continue;
-            };
-            let count = game.players[idx].count_special(card);
-            if count > 0 {
-                if let Some(view) = build_view(game, idx, count) {
-                    views.push(view);
+        let mut counts = [0usize; ALL_SPECIAL_CARDS.len()];
+        let any_held = !game.players[idx].special_cards.is_empty();
+        for &card in &game.players[idx].special_cards {
+            counts[card as usize] += 1;
+        }
+
+        if any_held {
+            for &card in HELD_VIEW_CARDS.as_slice() {
+                let count = counts[card as usize];
+                if count > 0 {
+                    if let Some(build_view) = card.def().held_modifier_view {
+                        if let Some(view) = build_view(game, idx, count) {
+                            views.push(view);
+                        }
+                    }
                 }
             }
         }
 
-        if game.players[idx].count_special(SpecialCard::Electromagnet) == 0 {
+        if counts[SpecialCard::Electromagnet as usize] == 0 {
             let mut electromagnet_boost_percent = 0usize;
             let mut electromagnet_boost_max_hands = 0usize;
             for m in game.special.active_modifiers() {

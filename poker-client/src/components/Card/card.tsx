@@ -47,14 +47,14 @@ const rarityDisplay: Record<SpecialCardRarity, { label: string; className: strin
     legendary: { label: "Legendary", className: styles.rarityLegendary },
 };
 
-export const SpecialCardMeta: React.FC<{ info: SpecialCardInfo }> = ({ info }) => {
+export const SpecialCardMeta: React.FC<{ info: SpecialCardInfo }> = React.memo(({ info }) => {
     const rarity = rarityDisplay[info.rarity] ?? rarityDisplay.common;
     return (
         <span className={`${styles.specialCardMeta} ${rarity.className}`}>
             {rarity.label}
         </span>
     );
-};
+});
 
 export function getSpecialCardInfo(
     cardStr: string,
@@ -86,36 +86,15 @@ export function getSpecialCardInfo(
     };
 }
 
-export function buildSpecialCardFrontHTML(cardValue?: string | null): string {
-    const info = cardValue ? getSpecialCardInfo(cardValue) : null;
-    const imgSrc = info?.imgSrc ?? "";
-    const imgHtml = imgSrc
-        ? `<img src="${imgSrc}" alt="${info?.label ?? ''}" class="${styles.specialImage}" draggable="false" />`
-        : `<span class="${styles.specialFallbackLabel}">${info?.label ?? "Special"}</span>`;
-
-    const smallMark = getAssetUrl("/src/assets/special/specialsmall.png");
-    return `
-        <img style="top: 1px; left: 1px" class="${styles.specialMark}" src="${smallMark}" draggable="false" />
-        <img style="top: 1px; right: 1px" class="${styles.specialMark}" src="${smallMark}" draggable="false" />
-        ${imgHtml}
-        <img style="bottom: 1px; left: 1px" class="${styles.specialMark}" src="${smallMark}" draggable="false" />
-        <img style="bottom: 1px; right: 1px" class="${styles.specialMark}" src="${smallMark}" draggable="false" />
-    `.trim();
-}
-
-export function buildSpecialCardInnerHTML(cardValue: string, isSelf: boolean): string {
-    const specialImg = getAssetUrl("/src/assets/special/special.png");
-    const info = getSpecialCardInfo(cardValue);
-    return `
-        <div class="${styles.cardInner} ${isSelf ? styles.cardFlipped : ""}">
-            <div class="${styles.cardBackFace} ${styles.specialBackFace}">
-                <img src="${specialImg}" alt="" draggable="false" />
-            </div>
-            <div class="${styles.cardFront} ${info.isHeld ? styles.heldCardFront : ""}">
-                ${buildSpecialCardFrontHTML(cardValue)}
-            </div>
-        </div>
-    `.trim();
+function areCardViewsEqual(a: CardView | null, b: CardView | null): boolean {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    if (a.visibility !== b.visibility) return false;
+    const aVal = "value" in a ? a.value : undefined;
+    const bVal = "value" in b ? b.value : undefined;
+    const aDesc = "description" in a ? a.description : undefined;
+    const bDesc = "description" in b ? b.description : undefined;
+    return aVal === bVal && aDesc === bDesc;
 }
 
 export interface CardProps {
@@ -129,7 +108,20 @@ export interface CardProps {
     slotAttribute?: string;
 }
 
-export const Card: React.FC<CardProps> = ({
+function areCardPropsEqual(prev: CardProps, next: CardProps): boolean {
+    return (
+        prev.cardType === next.cardType &&
+        prev.selected === next.selected &&
+        prev.hoverSound === next.hoverSound &&
+        prev.slotAttribute === next.slotAttribute &&
+        prev.onClick === next.onClick &&
+        prev.innerRef === next.innerRef &&
+        prev.slotRef === next.slotRef &&
+        areCardViewsEqual(prev.card, next.card)
+    );
+}
+
+export const Card: React.FC<CardProps> = React.memo(({
     card,
     cardType,
     selected = false,
@@ -174,14 +166,14 @@ export const Card: React.FC<CardProps> = ({
             </div>
         </div>
     );
-};
+}, areCardPropsEqual);
 
 interface CardFacesProps {
     card: CardView;
     cardType: "playing" | "special";
 }
 
-export const CardFaces: React.FC<CardFacesProps> = ({ card, cardType }) => {
+export const CardFaces: React.FC<CardFacesProps> = React.memo(({ card, cardType }) => {
     const cardValue = "value" in card ? card.value : null;
     const playingInfo = cardValue && cardType === "playing" ? parseCardString(cardValue) : null;
     const specialInfo = cardValue && cardType === "special" ? getSpecialCardInfo(cardValue) : null;
@@ -249,7 +241,27 @@ export const CardFaces: React.FC<CardFacesProps> = ({ card, cardType }) => {
             </div>
         </>
     );
-};
+}, (prev, next) => prev.cardType === next.cardType && areCardViewsEqual(prev.card, next.card));
 
-export const PlayingCard: React.FC<Omit<CardProps, "cardType">> = props => (<Card {...props} cardType="playing" />);
-export const SpecialCard: React.FC<Omit<CardProps, "cardType">> = props => (<Card {...props} cardType="special" />);
+type VariantCardProps = Omit<CardProps, "cardType">;
+
+function areVariantCardPropsEqual(prev: VariantCardProps, next: VariantCardProps): boolean {
+    return (
+        prev.selected === next.selected &&
+        prev.hoverSound === next.hoverSound &&
+        prev.slotAttribute === next.slotAttribute &&
+        prev.onClick === next.onClick &&
+        prev.innerRef === next.innerRef &&
+        prev.slotRef === next.slotRef &&
+        areCardViewsEqual(prev.card, next.card)
+    );
+}
+
+export const PlayingCard: React.FC<VariantCardProps> = React.memo(
+    props => <Card {...props} cardType="playing" />,
+    areVariantCardPropsEqual
+);
+export const SpecialCard: React.FC<VariantCardProps> = React.memo(
+    props => <Card {...props} cardType="special" />,
+    areVariantCardPropsEqual
+);

@@ -419,7 +419,7 @@ impl fmt::Display for Hand {
     }
 }
 impl Hand {
-    pub(crate) fn new(cards: &Vec<ExpandedCard>, hand_fns: &Vec<(HandType, fn(&Vec<ExpandedCard>, usize) -> Option<Hand>)>, invalidated_hands: &Vec<HandType>, hand_size: usize) -> Self {
+    pub(crate) fn new(cards: &Vec<ExpandedCard>, hand_fns: &Vec<(HandType, fn(&Vec<ExpandedCard>, usize) -> Option<Hand>)>, invalidated_hands: &[HandType], hand_size: usize) -> Self {
         if cards.len() <= 0 {
             return Hand { hand_type: HandType::None, cards: vec![], spare: vec![] };
         }
