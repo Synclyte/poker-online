@@ -171,6 +171,11 @@ interface RoomData {
     chatMessages: ChatMessage[];
     nextRoundVotes: Set<number>;
     roomCloseTimer?: NodeJS.Timeout | undefined;
+    updateSeq: number;
+    pendingStartReplay?: {
+        batchId: number;
+        events: MoveEvent[];
+    } | undefined;
 }
 
 interface SessionData {
@@ -199,7 +204,16 @@ interface RoomTurnTimer {
 }
 
 const roomTurnTimers = new Map<string, RoomTurnTimer>();
-const MAX_ANIMATION_BUDGET_MS = 4000;
+const BASE_ANIMATION_BUDGET_MS = 4000;
+const PER_EVENT_ANIMATION_BUDGET_MS = 750;
+const MAX_TOTAL_ANIMATION_BUDGET_MS = 16000;
+
+function computeAnimationBudgetMs(eventCount = 0): number {
+    return Math.min(
+        MAX_TOTAL_ANIMATION_BUDGET_MS,
+        BASE_ANIMATION_BUDGET_MS + Math.max(0, eventCount) * PER_EVENT_ANIMATION_BUDGET_MS
+    );
+}
 
 interface RoomDraftTimer {
     status: "waiting" | "running";
@@ -346,7 +360,7 @@ function clearRoomDraftTimer(roomId: string) {
     }
 }
 
-function startDraftTransition(roomId: string, game: GameAPI) {
+function startDraftTransition(roomId: string, game: GameAPI, eventCount = 0) {
     clearRoomDraftTimer(roomId);
 
     if (game.get_round() !== "winnerdraft") {
@@ -360,7 +374,7 @@ function startDraftTransition(roomId: string, game: GameAPI) {
 
     draftTimer.safetyTimer = setTimeout(() => {
         startDraftCountdown(roomId, game);
-    }, MAX_ANIMATION_BUDGET_MS);
+    }, computeAnimationBudgetMs(eventCount));
 
     roomDraftTimers.set(roomId, draftTimer);
 }
@@ -434,7 +448,7 @@ function clearRoomTurnTimer(roomId: string) {
 /**
  * Initiates the turn transition. Starts a safety ceiling timer waiting for clientReady.
  */
-function startTurnTransition(roomId: string, game: GameAPI, limit: number) {
+function startTurnTransition(roomId: string, game: GameAPI, limit: number, eventCount = 0) {
     clearRoomTurnTimer(roomId);
 
     try {
@@ -460,7 +474,7 @@ function startTurnTransition(roomId: string, game: GameAPI, limit: number) {
 
         roomTimer.safetyTimer = setTimeout(() => {
             startTurnCountdown(roomId, game, turnSeq);
-        }, MAX_ANIMATION_BUDGET_MS);
+        }, computeAnimationBudgetMs(eventCount));
 
         roomTurnTimers.set(roomId, roomTimer);
     } catch (err) {
@@ -536,10 +550,10 @@ function executeTurnTimeout(roomId: string, game: GameAPI, turnSeq: number) {
         }
 
         if (activeRounds.includes(game.get_round())) {
-            startTurnTransition(roomId, game, timer.limit);
+            startTurnTransition(roomId, game, timer.limit, response.events?.length ?? 0);
         } else {
             clearRoomTurnTimer(roomId);
-            startDraftTransition(roomId, game);
+            startDraftTransition(roomId, game, response.events?.length ?? 0);
         }
     } catch (err) {
         console.error("Failed to execute turn timeout:", err);
@@ -662,9 +676,13 @@ function startNextHandForRoom(room: RoomData, errorSocket?: Socket): boolean {
     broadcastNextRoundVotes(room);
     io.to(room.roomId).emit("gameStarted");
     broadcastGameState(room, startResult.events);
+    room.pendingStartReplay = {
+        batchId: room.updateSeq,
+        events: startResult.events ?? [],
+    };
     broadcastLobbyUpdate(room);
-    startTurnTransition(room.roomId, room.game, room.config.turnTimeout * 1000);
-    startDraftTransition(room.roomId, room.game);
+    startTurnTransition(room.roomId, room.game, room.config.turnTimeout * 1000, startResult.events?.length ?? 0);
+    startDraftTransition(room.roomId, room.game, startResult.events?.length ?? 0);
     return true;
 }
 
@@ -686,6 +704,10 @@ function reconcileNextRoundVotes(room: RoomData) {
  * Provides all connected room sockets with the current game state
  */
 function broadcastGameState(room: RoomData, events: MoveEvent[] = []) {
+    room.pendingStartReplay = undefined;
+    room.updateSeq += 1;
+    const batchId = room.updateSeq;
+
     for (const token of room.sessionTokens) {
         const session = sessionMap.get(token);
         if (!session) continue;
@@ -699,6 +721,7 @@ function broadcastGameState(room: RoomData, events: MoveEvent[] = []) {
                 );
             } else {
                 io.to(session.socketId).emit("gameUpdate", {
+                    batchId,
                     events: viewableEvents(session.playerId, events),
                     gameState: response.gameState
                 });
@@ -820,16 +843,17 @@ function handleConsoleCommand(socket: Socket, room: RoomData, session: SessionDa
     }
 
     if (prevRound !== nextRound || prevTurn !== nextTurn || cmdName === "skip_hand" || cmdName === "skip_street") {
+        const cmdEventCount = result.events?.length ?? 0;
         if (!activeRounds.includes(nextRound)) {
             clearRoomTurnTimer(room.roomId);
         } else {
-            startTurnTransition(room.roomId, room.game, room.config.turnTimeout * 1000);
+            startTurnTransition(room.roomId, room.game, room.config.turnTimeout * 1000, cmdEventCount);
         }
 
         if (nextRound !== "winnerdraft") {
             clearRoomDraftTimer(room.roomId);
         } else {
-            startDraftTransition(room.roomId, room.game);
+            startDraftTransition(room.roomId, room.game, cmdEventCount);
         }
     }
 }
@@ -968,6 +992,7 @@ io.on("connection", (socket: Socket) => {
             roomId,
             chatMessages: [],
             nextRoundVotes: new Set<number>(),
+            updateSeq: 0,
         };
 
         try {
@@ -1336,7 +1361,19 @@ io.on("connection", (socket: Socket) => {
                     return;
                 }
 
-                socket.emit("gameUpdate", playerState);
+                if (room.pendingStartReplay) {
+                    socket.emit("gameUpdate", {
+                        batchId: room.pendingStartReplay.batchId,
+                        events: viewableEvents(session.playerId, room.pendingStartReplay.events),
+                        gameState: playerState.gameState,
+                    });
+                } else {
+                    socket.emit("gameUpdate", {
+                        batchId: room.updateSeq,
+                        events: playerState.events ?? [],
+                        gameState: playerState.gameState,
+                    });
+                }
 
                 const timer = roomTurnTimers.get(session.roomId);
                 if (timer && timer.status === "running" && timer.deadline && timer.deadline > Date.now()) {
@@ -1486,12 +1523,14 @@ io.on("connection", (socket: Socket) => {
                 if (isError(moveResult)) return socket.emit(moveResult.responseType, moveResult.message);
 
                 broadcastGameState(room, moveResult.events);
+                const moveEventCount = moveResult.events?.length ?? 0;
                 startTurnTransition(
                     room.roomId,
                     room.game,
-                    room.config.turnTimeout * 1000
+                    room.config.turnTimeout * 1000,
+                    moveEventCount
                 );
-                startDraftTransition(room.roomId, room.game);
+                startDraftTransition(room.roomId, room.game, moveEventCount);
             } catch (err) {
                 socket.emit("error", "Invalid move");
             }

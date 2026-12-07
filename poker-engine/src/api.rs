@@ -27,7 +27,7 @@ struct ErrorResponse {
     message: String,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "visibility", rename_all = "camelCase")]
 pub(crate) enum CardView {
     Hidden,
@@ -639,7 +639,7 @@ pub(crate) fn added_player_json(id: usize) -> String {
     ok_json(&AddPlayerResponse { id })
 }
 
-fn convert_to_cardview(c: &ExpandedCard) -> CardView {
+pub(crate) fn convert_to_cardview(c: &ExpandedCard) -> CardView {
     match c {
         ExpandedCard::PlayingCard(_) | ExpandedCard::Joker(_) => CardView::Visible {
             value: c.to_string(),

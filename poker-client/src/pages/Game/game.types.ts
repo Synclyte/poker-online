@@ -47,6 +47,7 @@ export interface WireActiveModifierView {
     icon: string;
     isHeld: boolean;
     clearsOnHandEnd: boolean;
+    isPersonal?: boolean;
 }
 
 export interface ViewerTurnActions {
@@ -82,25 +83,29 @@ export type PlayerAction =
 
 export type MoveAction =
     | { type: "action"; action: PlayerAction; betDelta?: number; roundBet?: number; totalBet?: number }
-    | { type: "dealHole"; count: number }
-    | { type: "dealCommunity"; count: number }
+    | { type: "dealHole"; count: number; publicCards?: CardView[] }
+    | { type: "dealCommunity"; count: number; cards?: CardView[]; street?: RoundName }
     | { type: "removeCommunity"; index: number }
     | { type: "dealSpecial"; count: number; sourceSlot?: number }
     | {
         type: "revealCard";
         targetId: number;
         cardIndex: number;
+        publicCard?: CardView;
     }
     | { type: "gainChips"; amount: number; afterShowdown?: boolean }
     | { type: "loseChips"; amount: number; targetSlot?: number }
     | { type: "swapBot" }
     | { type: "swapHuman" }
-    | { type: "replaceCommunity"; index: number }
-    | { type: "replaceHole"; index: number }
+    | { type: "replaceCommunity"; index: number; card?: CardView }
+    | { type: "replaceHole"; index: number; publicCard?: CardView }
     | { type: "replaceSpecial"; index: number }
     | { type: "swapHands"; targetId: number }
     | { type: "draftSkippedFull" }
-    | { type: "handSwapFailed" };
+    | { type: "handSwapFailed" }
+    | { type: "playerFolded" }
+    | { type: "syncModifiers"; modifiers: WireActiveModifierView[] }
+    | { type: "addPot"; amount: number };
 
 export interface GameConfig {
     maxPlayers: number;
@@ -155,6 +160,7 @@ export interface GameStateData {
 }
 
 export interface MoveResult {
+    batchId?: number;
     events: MoveEvent[];
     gameState: GameStateData;
 }

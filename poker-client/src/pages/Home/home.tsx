@@ -401,7 +401,7 @@ export function Home() {
             </div>
 
             <div className={styles.version}>
-                Version 8
+                Version 9
             </div>
         </>
     );

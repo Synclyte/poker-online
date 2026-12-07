@@ -353,7 +353,7 @@ mod tests {
 
             // Community deal must still be blocked by Discard
             let mut events = Vec::new();
-            game.deal_community_cards(1, &mut events);
+            game.deal_community_cards(1, None, &mut events);
             assert_eq!(game.community.last(), Some(&ExpandedCard::Unmarked));
         }
 
@@ -716,6 +716,7 @@ mod tests {
                 serde_json::to_value(&crate::MoveAction::RevealCard {
                     target_id: 1,
                     card_index: 0,
+                    public_card: None,
                 })
                 .unwrap(),
                 serde_json::json!({
@@ -770,7 +771,7 @@ mod tests {
             assert!(rb_hole_events.iter().any(|e| {
                 e.actor_id == Some(p0_id)
                     && !e.private
-                    && matches!(e.action, crate::MoveAction::ReplaceHole { index: 1 })
+                    && matches!(e.action, crate::MoveAction::ReplaceHole { index: 1, .. })
             }));
 
             game.player_move(
@@ -850,7 +851,7 @@ mod tests {
             assert!(rb_comm_events.iter().any(|e| {
                 e.actor_id.is_none()
                     && !e.private
-                    && matches!(e.action, crate::MoveAction::ReplaceCommunity { index: 0 })
+                    && matches!(e.action, crate::MoveAction::ReplaceCommunity { index: 0, .. })
             }));
 
             game.player_move(
@@ -898,7 +899,7 @@ mod tests {
             assert!(sm_events.iter().any(|e| {
                 e.actor_id == Some(p0_id)
                     && !e.private
-                    && matches!(e.action, crate::MoveAction::ReplaceHole { index: 0 })
+                    && matches!(e.action, crate::MoveAction::ReplaceHole { index: 0, .. })
             }));
 
             // Rejects when no other suited PlayingCard exists in hand
@@ -1251,24 +1252,36 @@ mod tests {
 
             let chips_before_h3_end = game.players[p0_idx].chips;
             game.end_hand(&mut events);
+            assert_eq!(game.players[p0_idx].chips, chips_before_h3_end);
+            assert_eq!(game.special.active_modifiers().len(), 2);
 
+            // Hand 4 start: restore p1 chips and BetRebate #1 expires & pays out at hand start
             let expected_r1 = ((acc_h2_end[0] as f64) * 0.20).round() as i32;
-            assert_eq!(game.players[p0_idx].chips, chips_before_h3_end + expected_r1);
+            game.players[p1_idx].chips = 1000;
+            let chips_before_h4 = game.players[p0_idx].chips;
+            game.start_new_hand(&mut events);
+            assert_eq!(
+                game.players[p0_idx].chips + game.players[p0_idx].total_bet,
+                chips_before_h4 + expected_r1
+            );
             assert_eq!(game.special.active_modifiers().len(), 1);
 
-            // Hand 4: restore p1 chips so Hand 4 blind is active and BetRebate #2 expires & pays out
-            game.players[p1_idx].chips = 1000;
-            game.start_new_hand(&mut events);
             let acc_h4_final = match game.special.active_modifiers()[0].effect {
                 ModifierEffect::BetRebate { accumulated_bet, .. } => accumulated_bet,
                 _ => panic!("Expected BetRebate"),
             };
             assert!(acc_h4_final > acc_h2_end[1]);
-            let chips_before_h4_end = game.players[p0_idx].chips;
             game.end_hand(&mut events);
 
+            // Hand 5 start: restore p1 chips so BetRebate #2 expires & pays out at hand start
             let expected_r2 = ((acc_h4_final as f64) * 0.20).round() as i32;
-            assert_eq!(game.players[p0_idx].chips, chips_before_h4_end + expected_r2);
+            game.players[p1_idx].chips = 1000;
+            let chips_before_h5 = game.players[p0_idx].chips;
+            game.start_new_hand(&mut events);
+            assert_eq!(
+                game.players[p0_idx].chips + game.players[p0_idx].total_bet,
+                chips_before_h5 + expected_r2
+            );
             assert!(game.special.active_modifiers().is_empty());
         }
 
@@ -1299,12 +1312,15 @@ mod tests {
                 "ChipStipend uses StackMode::Separate so both modifiers run concurrently"
             );
 
-            let start_chips = game.players[p0_idx].chips;
             let mut events = Vec::new();
             game.end_hand(&mut events);
-            assert_eq!(game.players[p0_idx].chips, start_chips + 40);
-
+            let chips_before_h2 = game.players[p0_idx].chips;
             game.start_new_hand(&mut events);
+            assert_eq!(
+                game.players[p0_idx].chips + game.players[p0_idx].total_bet,
+                chips_before_h2 + 40
+            );
+
             let turn_id = game.get_current_turn_player_id();
             let turn_idx = game.get_player_index(turn_id).unwrap();
             game.players[turn_idx].special_cards.push(SpecialCard::AnteUp);
@@ -1321,12 +1337,13 @@ mod tests {
 
             let expected_stipend = 2 * (game.ctx.blind_size as f64 * crate::special::ante_multiplier_for_uses(1)).round() as i32;
             for hand in 2..=4 {
-                let before = game.players[p0_idx].chips;
                 game.end_hand(&mut events);
+                let chips_before = game.players[p0_idx].chips;
+                game.start_new_hand(&mut events);
                 assert_eq!(
-                    game.players[p0_idx].chips,
-                    before + expected_stipend,
-                    "Hand {hand} should pay 2x ante-scaled blind ({expected_stipend})"
+                    game.players[p0_idx].chips + game.players[p0_idx].total_bet,
+                    chips_before + expected_stipend,
+                    "Hand {hand} start should pay 2x ante-scaled blind ({expected_stipend})"
                 );
             }
 
@@ -1336,13 +1353,17 @@ mod tests {
                     .active_modifiers()
                     .iter()
                     .any(|m| matches!(m.effect, ModifierEffect::ChipStipend { .. })),
-                "All ChipStipend modifiers should expire after hand 4"
+                "All ChipStipend modifiers should expire after 4 start-of-hand payouts"
             );
 
-            // Stipends expired after hand 4; hand 5 pays nothing
-            let before_h5 = game.players[p0_idx].chips;
+            // Stipends expired after 4 payouts; next hand start pays nothing
             game.end_hand(&mut events);
-            assert_eq!(game.players[p0_idx].chips, before_h5);
+            let chips_before_h5 = game.players[p0_idx].chips;
+            game.start_new_hand(&mut events);
+            assert_eq!(
+                game.players[p0_idx].chips + game.players[p0_idx].total_bet,
+                chips_before_h5
+            );
         }
 
         #[test]
@@ -1563,6 +1584,7 @@ mod tests {
             for _ in 0..2 {
                 let mut h_events = Vec::new();
                 end_game.end_hand(&mut h_events);
+                end_game.start_new_hand(&mut h_events);
                 assert!(h_events.iter().any(|e| {
                     e.actor_id == Some(e0_id)
                         && matches!(
@@ -1574,9 +1596,23 @@ mod tests {
                         )
                 }));
             }
-            let expected_rebate = ((tracked_bet as f64) * 0.20).round() as i32;
+            let tracked_bet_before_h4 = end_game
+                .special
+                .active_modifiers()
+                .iter()
+                .find_map(|m| match m.effect {
+                    ModifierEffect::BetRebate {
+                        player_id,
+                        accumulated_bet,
+                        ..
+                    } if player_id == e0_id => Some(accumulated_bet),
+                    _ => None,
+                })
+                .expect("Expected active BetRebate modifier before expiry hand");
+            let expected_rebate = ((tracked_bet_before_h4 as f64) * 0.20).round() as i32;
             let mut h3_events = Vec::new();
             end_game.end_hand(&mut h3_events);
+            end_game.start_new_hand(&mut h3_events);
             assert!(h3_events.iter().any(|e| {
                 e.actor_id == Some(e0_id)
                     && matches!(
@@ -1858,10 +1894,11 @@ mod tests {
             game.players[p0_idx].special_cards.push(SpecialCard::ChipSapling);
             let mut events = Vec::new();
 
-            // Hand 1 end: pays initial base (1.6x), decays by -0.2x
-            let chips_0 = game.players[p0_idx].chips;
+            // Hand 2 start: pays initial base (1.6x), decays by -0.2x
             game.end_hand(&mut events);
-            assert_eq!(game.players[p0_idx].chips, chips_0 + base);
+            let chips_0 = game.players[p0_idx].chips;
+            game.start_new_hand(&mut events);
+            assert_eq!(game.players[p0_idx].chips + game.players[p0_idx].total_bet, chips_0 + base);
             let t0_h1 = SAPLING_INITIAL_TENTHS - SAPLING_DECAY_TENTHS;
             assert_eq!(game.special.sapling_tenths(p0_id), &[t0_h1]);
             let expected_h1 = crate::special::sapling_payout_for_tenths(&game, t0_h1);
@@ -1872,25 +1909,32 @@ mod tests {
                     if value == "chip_sapling" && desc.contains(&format!("Grants +{} chips", expected_h1))
             ));
 
-            // Hand 2 end: pays decayed amount, decays again
-            let chips_1 = game.players[p0_idx].chips;
+            // Hand 3 start: pays decayed amount, decays again
             game.end_hand(&mut events);
-            assert_eq!(game.players[p0_idx].chips, chips_1 + expected_h1);
+            let chips_1 = game.players[p0_idx].chips;
+            game.start_new_hand(&mut events);
+            assert_eq!(
+                game.players[p0_idx].chips + game.players[p0_idx].total_bet,
+                chips_1 + expected_h1
+            );
             let t0_h2 = t0_h1 - SAPLING_DECAY_TENTHS;
             assert_eq!(game.special.sapling_tenths(p0_id), &[t0_h2]);
             let expected_h2 = crate::special::sapling_payout_for_tenths(&game, t0_h2);
 
             // Add a second fresh sapling: payouts stack additively, each decays independently
             game.players[p0_idx].special_cards.push(SpecialCard::ChipSapling);
-            let chips_2 = game.players[p0_idx].chips;
             game.end_hand(&mut events);
-            assert_eq!(game.players[p0_idx].chips, chips_2 + expected_h2 + base);
+            let chips_2 = game.players[p0_idx].chips;
+            game.start_new_hand(&mut events);
+            assert_eq!(
+                game.players[p0_idx].chips + game.players[p0_idx].total_bet,
+                chips_2 + expected_h2 + base
+            );
             let t0_h3 = t0_h2 - SAPLING_DECAY_TENTHS;
             let t1_h3 = SAPLING_INITIAL_TENTHS - SAPLING_DECAY_TENTHS;
             assert_eq!(game.special.sapling_tenths(p0_id), &[t0_h3, t1_h3]);
 
             // AnteUp scales existing, decayed, and minimum payouts proportionally
-            game.start_new_hand(&mut events);
             let turn_id = game.get_current_turn_player_id();
             let turn_idx = game.get_player_index(turn_id).unwrap();
             game.players[turn_idx].special_cards.push(SpecialCard::AnteUp);
@@ -1907,13 +1951,14 @@ mod tests {
             let dec2 = crate::special::sapling_decrease_per_hand(&game);
             let min2 = crate::special::min_sapling_payout(&game);
             assert!(dec2 > dec1 && min2 > min1, "AnteUp should scale sapling decay and floor");
-            let pay0_before_ante_end = crate::special::sapling_payout_for_tenths(&game, t0_h3);
-            let pay1_before_ante_end = crate::special::sapling_payout_for_tenths(&game, t1_h3);
-            let chips_3 = game.players[p0_idx].chips;
+            let pay0_before_ante_start = crate::special::sapling_payout_for_tenths(&game, t0_h3);
+            let pay1_before_ante_start = crate::special::sapling_payout_for_tenths(&game, t1_h3);
             game.end_hand(&mut events);
+            let chips_3 = game.players[p0_idx].chips;
+            game.start_new_hand(&mut events);
             assert_eq!(
-                game.players[p0_idx].chips,
-                chips_3 + pay0_before_ante_end + pay1_before_ante_end
+                game.players[p0_idx].chips + game.players[p0_idx].total_bet,
+                chips_3 + pay0_before_ante_start + pay1_before_ante_start
             );
             let t0_h4 = t0_h3 - SAPLING_DECAY_TENTHS;
             let t1_h4 = t1_h3 - SAPLING_DECAY_TENTHS;
@@ -1930,7 +1975,6 @@ mod tests {
             let expected_s1_h4 = crate::special::sapling_payout_for_tenths(&game, t1_h4);
 
             // Discard the first sapling (at index 0): only remaining saplings stay
-            game.start_new_hand(&mut events);
             let first_sapling_idx = game.players[p0_idx]
                 .special_cards
                 .iter()
@@ -1980,13 +2024,17 @@ mod tests {
                 let expected_t = (SAPLING_INITIAL_TENTHS - (step as u32) * SAPLING_DECAY_TENTHS)
                     .max(SAPLING_MIN_TENTHS);
                 let expected_pay = crate::special::sapling_payout_for_tenths(&floor_game, expected_t);
-                let before = floor_game.players[f0_idx].chips;
                 floor_game.end_hand(&mut f_events);
-                assert_eq!(floor_game.players[f0_idx].chips, before + expected_pay);
+                let before_chips = floor_game.players[f0_idx].chips;
+                floor_game.start_new_hand(&mut f_events);
+                assert_eq!(
+                    floor_game.players[f0_idx].chips + floor_game.players[f0_idx].total_bet,
+                    before_chips + expected_pay
+                );
             }
             assert_eq!(floor_game.special.sapling_tenths(f0_id), &[SAPLING_MIN_TENTHS]);
 
-            // At the floor, held ChipSapling modifier reports (minimum) and subsequent hands keep paying min
+            // At the floor, held ChipSapling modifier reports (minimum) and subsequent hand starts keep paying min
             let floor_view = crate::api::view_game_state(&floor_game, f0_id);
             let held_floor = floor_view
                 .modifiers
@@ -1998,9 +2046,13 @@ mod tests {
             assert!(held_floor.is_held);
 
             for _ in 0..3 {
-                let before = floor_game.players[f0_idx].chips;
                 floor_game.end_hand(&mut f_events);
-                assert_eq!(floor_game.players[f0_idx].chips, before + f_min);
+                let before_chips = floor_game.players[f0_idx].chips;
+                floor_game.start_new_hand(&mut f_events);
+                assert_eq!(
+                    floor_game.players[f0_idx].chips + floor_game.players[f0_idx].total_bet,
+                    before_chips + f_min
+                );
                 assert_eq!(floor_game.special.sapling_tenths(f0_id), &[SAPLING_MIN_TENTHS]);
             }
         }
@@ -2754,7 +2806,7 @@ mod tests {
             // Fold p2 before OmniscientEye is used
             game.players[2].folded = true;
             if game.get_current_turn_player_id() == p2_id {
-                game.advance_turn_index();
+                game.advance_turn_index(&mut Vec::new());
             }
 
             let actor_id = game.get_current_turn_player_id();
@@ -3837,17 +3889,10 @@ mod tests {
         #[test]
         fn test_blackjack_allows_acted_non_folded_opponents_another_turn() {
             let mut game = started_players_game(3);
-            // Advance to Flop so p_first acts, then p_second plays Blackjack
-            let pre0 = game.get_current_turn_player_id();
-            game.player_move(pre0, Call).unwrap();
-            let pre1 = game.get_current_turn_player_id();
-            game.player_move(pre1, Call).unwrap();
-            let pre2 = game.get_current_turn_player_id();
-            game.player_move(pre2, Call).unwrap();
-            assert_eq!(game.round, Round::Flop);
+            assert_eq!(game.round, Round::Preflop);
 
             let first_id = game.get_current_turn_player_id();
-            game.player_move(first_id, Call).unwrap();
+            game.player_move(first_id, Raise { amount: 20 }).unwrap();
             let folded_id = game.get_current_turn_player_id();
             game.player_move(folded_id, Fold).unwrap();
 
@@ -3865,10 +3910,25 @@ mod tests {
             assert!(!game.players[first_idx].turn_ended);
             assert!(game.players[folded_idx].folded);
 
-            // End third_id's turn and verify first_id gets another turn on Flop
+            // End third_id's turn and verify first_id gets another turn on Preflop
             game.player_move(third_id, Call).unwrap();
-            assert_eq!(game.round, Round::Flop);
+            assert_eq!(game.round, Round::Preflop);
             assert_eq!(game.get_current_turn_player_id(), first_id);
+
+            // Finish Preflop -> Blackjack must not be playable on Flop or later streets
+            game.player_move(first_id, Call).unwrap();
+            assert_eq!(game.round, Round::Flop);
+            let flop_id = game.get_current_turn_player_id();
+            let flop_idx = game.get_player_index(flop_id).unwrap();
+            game.players[flop_idx].special_cards.push(SpecialCard::Blackjack);
+            assert!(!crate::special::can_play_card(&game, flop_idx, SpecialCard::Blackjack));
+            let err = game
+                .player_move(
+                    flop_id,
+                    PlaySpecial { card: SpecialCard::Blackjack, target_id: None, card_index: None, slot_index: None },
+                )
+                .unwrap_err();
+            assert_eq!(err, crate::GameError::PreflopOnly);
         }
 
         #[test]
@@ -4840,7 +4900,7 @@ mod tests {
                 .filter(|event| {
                     matches!(
                         event.action,
-                        MoveAction::DealHole { count: 1 }
+                        MoveAction::DealHole { count: 1, .. }
                     )
                 })
                 .collect();
@@ -4853,13 +4913,13 @@ mod tests {
             let mut game = get_configured_started_game(2, 0);
 
             let mut events = Vec::new();
-            game.deal_community_cards(1, &mut events);
+            game.deal_community_cards(1, None, &mut events);
 
             assert!(matches!(
                 events.as_slice(),
                 [MoveEvent {
                     actor_id: None,
-                    action: MoveAction::DealCommunity { count: 1 },
+                    action: MoveAction::DealCommunity { count: 1, .. },
                     private: false,
                 }]
             ));
@@ -5253,7 +5313,7 @@ mod tests {
             let p0_idx = game.get_player_index(0).unwrap();
             game.players[p0_idx].folded = true;
             if game.get_current_turn_player_id() == 0 {
-                game.advance_turn_index();
+                game.advance_turn_index(&mut Vec::new());
             }
 
             let active_id = game.get_current_turn_player_id();
@@ -5832,7 +5892,7 @@ mod tests {
             assert_eq!(game.players[0].cards.len(), 3);
             assert_eq!(game.players[0].cards[2], ExpandedCard::get_card("q", "h"));
             assert_eq!(game.deck.len(), initial_deck_len);
-            assert!(ev1.iter().any(|e| e.actor_id == Some(p0_id) && matches!(e.action, MoveAction::DealHole { count: 1 })));
+            assert!(ev1.iter().any(|e| e.actor_id == Some(p0_id) && matches!(e.action, MoveAction::DealHole { count: 1, .. })));
 
             // Explicit player + board target
             let cmd2 = crate::api::parse_console_command(p0_id, &format!("/give_card {} unmarked", p1_id)).unwrap();
@@ -5843,7 +5903,7 @@ mod tests {
             let cmd_board = crate::api::parse_console_command(p0_id, "/give_card board 9c").unwrap();
             let (_, ev_board) = game.execute_console_command(cmd_board).unwrap();
             assert_eq!(game.community, vec![ExpandedCard::get_card("9", "c")]);
-            assert!(ev_board.iter().any(|e| matches!(e.action, MoveAction::DealCommunity { count: 1 })));
+            assert!(ev_board.iter().any(|e| matches!(e.action, MoveAction::DealCommunity { count: 1, .. })));
 
             // Multi-count give_card variants (caller, explicit player, board, zero rejection)
             let cmd_multi_self = crate::api::parse_console_command(p0_id, "/give_card qh 2").unwrap();
@@ -5851,17 +5911,17 @@ mod tests {
             assert_eq!(game.players[0].cards.len(), 5);
             assert_eq!(game.players[0].cards[3], ExpandedCard::get_card("q", "h"));
             assert_eq!(game.players[0].cards[4], ExpandedCard::get_card("q", "h"));
-            assert!(ev_multi_self.iter().any(|e| e.actor_id == Some(p0_id) && matches!(e.action, MoveAction::DealHole { count: 2 })));
+            assert!(ev_multi_self.iter().any(|e| e.actor_id == Some(p0_id) && matches!(e.action, MoveAction::DealHole { count: 2, .. })));
 
             let cmd_multi_p1 = crate::api::parse_console_command(p0_id, &format!("/give_card {} as 3", p1_id)).unwrap();
             let (_, ev_multi_p1) = game.execute_console_command(cmd_multi_p1).unwrap();
             assert_eq!(game.players[1].cards.len(), 6);
-            assert!(ev_multi_p1.iter().any(|e| e.actor_id == Some(p1_id) && matches!(e.action, MoveAction::DealHole { count: 3 })));
+            assert!(ev_multi_p1.iter().any(|e| e.actor_id == Some(p1_id) && matches!(e.action, MoveAction::DealHole { count: 3, .. })));
 
             let cmd_multi_board = crate::api::parse_console_command(p0_id, "/give_card board 9c 2").unwrap();
             let (_, ev_multi_board) = game.execute_console_command(cmd_multi_board).unwrap();
             assert_eq!(game.community.len(), 3);
-            assert!(ev_multi_board.iter().any(|e| matches!(e.action, MoveAction::DealCommunity { count: 2 })));
+            assert!(ev_multi_board.iter().any(|e| matches!(e.action, MoveAction::DealCommunity { count: 2, .. })));
 
             assert!(crate::api::parse_console_command(p0_id, "/give_card as 0").is_err());
         }
@@ -6050,9 +6110,9 @@ mod tests {
             assert!(matches!(direct_raise, Err(GameError::InvalidAction)));
 
             let mut ai = AI::new(AIType::Risky);
-            let actions = ai.calculate_next_action(bot_idx, &mut game);
+            let action = ai.choose_next_action(bot_idx, &mut game);
             assert!(
-                !actions.iter().any(|a| matches!(a, Action::Raise { .. })),
+                !matches!(action, Action::Raise { .. }),
                 "Short-stacked bot unable to cover call must not emit Action::Raise"
             );
         }
@@ -6165,7 +6225,7 @@ mod tests {
             ));
 
             // Subsequent DealCommunity should precede any Flop Raise by bot1
-            let deal_pos = events.iter().position(|e| matches!(e.action, MoveAction::DealCommunity { count: 3 })).unwrap();
+            let deal_pos = events.iter().position(|e| matches!(e.action, MoveAction::DealCommunity { count: 3, .. })).unwrap();
             let flop_raise = events[deal_pos + 1..].iter().find(|e| {
                 e.actor_id == Some(game.players[bot1_idx].id)
                     && matches!(e.action, MoveAction::Action { action: Action::Raise { .. }, .. })
@@ -6320,13 +6380,252 @@ mod tests {
             three_p.start_new_hand(&mut events);
             assert_eq!(three_p.dealer_index, 0);
         }
+
+        #[test]
+        fn point_in_time_card_payloads_survive_subsequent_replacements() {
+            let mut game = get_configured_started_game(2, 0);
+            let p0_id = game.players[0].id;
+
+            let mut events = Vec::new();
+            game.deal_community_cards(3, Some(Round::Flop), &mut events);
+            let original_comm_views: Vec<crate::api::CardView> = game
+                .community
+                .iter()
+                .map(crate::api::convert_to_cardview)
+                .collect();
+            game.replace_community_card(1, ExpandedCard::get_joker(), &mut events).unwrap();
+
+            assert!(matches!(
+                &events[0].action,
+                MoveAction::DealCommunity { count: 3, cards, street: Some(s) }
+                    if *cards == original_comm_views && s == "flop"
+            ));
+            assert!(matches!(
+                &events[1].action,
+                MoveAction::ReplaceCommunity {
+                    index: 1,
+                    card: crate::api::CardView::Visible { value, .. }
+                } if value.starts_with('*')
+            ));
+
+            let mut hole_events = Vec::new();
+            game.deal_hole_card(p0_id, &mut hole_events);
+            assert!(matches!(
+                &hole_events[0].action,
+                MoveAction::DealHole { count: 1, public_cards } if public_cards.is_empty()
+            ));
+
+            game.deal_public_hole_card(p0_id, &mut hole_events);
+            assert!(matches!(
+                &hole_events[1].action,
+                MoveAction::DealHole { count: 1, public_cards } if public_cards.len() == 1
+            ));
+        }
+
+        #[test]
+        fn withdraw_bet_and_failed_gamble_emit_player_folded() {
+            let mut game = get_configured_started_game(2, 0);
+            let p0_id = game.players[0].id;
+            let p0_idx = game.get_player_index(p0_id).unwrap();
+            game.turn_index = p0_idx;
+            game.players[p0_idx].round_bet = 40;
+            game.players[p0_idx].total_bet = 40;
+            game.round_pool = 80;
+            game.special.hand_bets.insert(p0_id, 40);
+            game.players[p0_idx].special_cards.push(SpecialCard::WithdrawBet);
+
+            let chips_before = game.players[p0_idx].chips;
+            let wb_events = game
+                .player_move(
+                    p0_id,
+                    Action::PlaySpecial {
+                        card: SpecialCard::WithdrawBet,
+                        target_id: None,
+                        card_index: None,
+                        slot_index: None,
+                    },
+                )
+                .unwrap();
+            let p0_idx = game.get_player_index(p0_id).unwrap();
+            assert_eq!(game.players[p0_idx].chips, chips_before + 40);
+            assert!(wb_events.iter().any(|e| {
+                e.actor_id == Some(p0_id) && matches!(e.action, MoveAction::PlayerFolded)
+            }));
+
+            let mut g2 = get_configured_started_game(2, 0);
+            let p1_id = g2.players[1].id;
+            let p1_idx = g2.get_player_index(p1_id).unwrap();
+            g2.turn_index = p1_idx;
+            g2.special.gamble_success_chance = 0.0;
+            g2.players[p1_idx].special_cards.push(SpecialCard::ChipGamble);
+
+            let cg_events = g2
+                .player_move(
+                    p1_id,
+                    Action::PlaySpecial {
+                        card: SpecialCard::ChipGamble,
+                        target_id: None,
+                        card_index: None,
+                        slot_index: None,
+                    },
+                )
+                .unwrap();
+            assert!(cg_events.iter().any(|e| {
+                e.actor_id == Some(p1_id) && matches!(e.action, MoveAction::PlayerFolded)
+            }));
+        }
+
+        #[test]
+        fn sync_modifiers_and_add_pot_emitted_immediately_after_special_use() {
+            let mut game = get_configured_started_game(2, 1);
+            let bot_idx = game
+                .players
+                .iter()
+                .position(|p| matches!(p.player_type, PlayerType::Computer(_)))
+                .unwrap();
+            let human_idx = game
+                .players
+                .iter()
+                .position(|p| matches!(p.player_type, PlayerType::Human))
+                .unwrap();
+            let bot_id = game.players[bot_idx].id;
+            let human_id = game.players[human_idx].id;
+
+            game.turn_index = human_idx;
+            game.players[human_idx].acted = false;
+            game.players[human_idx].turn_ended = false;
+            // Bot holds public specials (PotMult, DraftStar, DrawHeart) and private special (ChipStipend)
+            game.players[bot_idx].special_cards = vec![
+                SpecialCard::PotMult,
+                SpecialCard::DraftStar,
+                SpecialCard::DrawHeart,
+                SpecialCard::ChipStipend,
+            ];
+            let mut events = Vec::new();
+            game.apply_action(
+                bot_idx,
+                PlaySpecial { card: SpecialCard::ChipStipend, target_id: None, card_index: None, slot_index: None },
+                &mut events,
+            ).unwrap();
+            game.apply_action(
+                bot_idx,
+                PlaySpecial { card: SpecialCard::PotMult, target_id: None, card_index: None, slot_index: None },
+                &mut events,
+            ).unwrap();
+            game.apply_action(
+                bot_idx,
+                PlaySpecial { card: SpecialCard::DraftStar, target_id: None, card_index: None, slot_index: None },
+                &mut events,
+            ).unwrap();
+            game.apply_action(
+                bot_idx,
+                PlaySpecial { card: SpecialCard::DrawHeart, target_id: None, card_index: None, slot_index: None },
+                &mut events,
+            ).unwrap();
+            game.deal_community_cards(1, Some(Round::Flop), &mut events);
+
+            // PotMult -> SyncModifiers contains PotMultiplier, never leaks ChipStipend
+            let syncs: Vec<&Vec<crate::special::ActiveModifierView>> = events
+                .iter()
+                .filter_map(|e| match &e.action {
+                    MoveAction::SyncModifiers { modifiers } => Some(modifiers),
+                    _ => None,
+                })
+                .collect();
+            assert!(syncs.len() >= 4, "Expected immediate SyncModifiers after each public modifier change");
+            assert!(syncs[0].iter().any(|m| m.icon == "pot_mult"));
+            for sync in &syncs {
+                assert!(
+                    !sync.iter().any(|m| m.icon == "chip_stipend" || m.is_personal),
+                    "Public SyncModifiers must never include personal modifiers"
+                );
+            }
+            // Final SyncModifiers after DrawHeart is consumed by Flop deal drops DrawHeart
+            assert!(!syncs.last().unwrap().iter().any(|m| m.icon == "draw_heart"));
+
+            // DraftStar emits AddPot immediately after PlaySpecial
+            assert!(events.iter().any(|e| {
+                e.actor_id == Some(bot_id) && matches!(e.action, MoveAction::AddPot { amount } if amount > 0)
+            }));
+            let _ = human_id;
+        }
+
+        #[test]
+        fn start_of_hand_chip_effects_and_cowboy_hat_do_not_resurrect_eliminated_players() {
+            // 3-player setup: player 1 busts to 0 chips and must stay at 0 across start_new_hand even with ChipSapling/ChipStipend/BetRebate
+            let mut game = get_configured_started_game(3, 0);
+            let p0_id = game.players[0].id;
+            let p1_id = game.players[1].id;
+            let p2_id = game.players[2].id;
+
+            game.turn_index = 1;
+            game.players[1].special_cards.push(SpecialCard::ChipStipend);
+            game.players[1].special_cards.push(SpecialCard::BetRebate);
+            game.player_move(
+                p1_id,
+                PlaySpecial { card: SpecialCard::ChipStipend, target_id: None, card_index: None, slot_index: None },
+            ).unwrap();
+            game.player_move(
+                p1_id,
+                PlaySpecial { card: SpecialCard::BetRebate, target_id: None, card_index: None, slot_index: None },
+            ).unwrap();
+            game.players[1].special_cards.push(SpecialCard::ChipSapling);
+
+            // Advance 3 hands while p1 still has chips, then bust p1 to 0 chips before Hand 4 starts (when BetRebate expires)
+            let mut events = Vec::new();
+            for _ in 0..2 {
+                game.end_hand(&mut events);
+                game.start_new_hand(&mut events);
+            }
+            game.players[1].chips = 0;
+            game.end_hand(&mut events);
+            game.start_new_hand(&mut events);
+
+            assert_eq!(game.players[1].chips, 0, "Eliminated 0-chip player must not be resurrected by ChipStipend/BetRebate/ChipSapling");
+            assert!(game.players[1].folded);
+
+            // CowboyHat must not resurrect an all-in loser whose stack reaches 0 at showdown
+            let mut hat_game = get_configured_started_game(2, 0);
+            hat_game.ctx.max_bet_multiplier = None;
+            hat_game.players[0].cards = vec![ExpandedCard::get_card("a", "s"), ExpandedCard::get_card("a", "h")];
+            hat_game.players[1].cards = vec![ExpandedCard::get_card("2", "c"), ExpandedCard::get_card("3", "d")];
+            hat_game.players[1].special_cards = vec![SpecialCard::CowboyHat];
+            // Put both all-in preflop so p1 loses all chips at showdown
+            let actor = hat_game.get_current_turn_player_id();
+            let actor_idx = hat_game.get_player_index(actor).unwrap();
+            let all_in_amt = hat_game.players[actor_idx].chips;
+            hat_game.player_move(actor, Raise { amount: all_in_amt }).unwrap();
+            let responder = hat_game.get_current_turn_player_id();
+            hat_game.player_move(responder, Call).unwrap();
+            let mut safety = 0;
+            while matches!(hat_game.round, Round::Preflop | Round::Flop | Round::Turn | Round::River) && safety < 20 {
+                let t = hat_game.get_current_turn_player_id();
+                hat_game.player_move(t, Call).unwrap();
+                safety += 1;
+            }
+            if hat_game.round == Round::WinnerDraft {
+                hat_game.timeout_winner_draft();
+            }
+
+            assert_eq!(hat_game.round, Round::Showdown);
+            assert!(hat_game.players[0].chips > 0);
+            assert_eq!(hat_game.players[1].chips, 0, "Busting all-in loser with CowboyHat must remain at 0 chips");
+
+            let mut end_ev = Vec::new();
+            hat_game.end_hand(&mut end_ev);
+            hat_game.start_new_hand(&mut end_ev);
+            assert_eq!(hat_game.round, Round::Room, "Game must end cleanly after busting all-in loser");
+            let _ = (p0_id, p2_id);
+        }
     }
 
     #[cfg(test)]
     mod ai_tests {
-        use crate::ai::{AI, AIType};
+        use rand::SeedableRng;
+        use crate::ai::{AIType, BoardTexture, BotProfile, AI};
         use crate::poker::*;
-        use crate::{Action, ConfigPlayer, DeckType, Game, GameConfig, Round};
+        use crate::special::{SpecialCard, SpecialState};
+        use crate::{Action, ConfigPlayer, DeckType, Game, GameConfig, MoveAction, PlayerType, Round};
 
         fn get_test_game(player_count: usize, bot_count: usize) -> Game {
             let mut game = Game::new();
@@ -6343,15 +6642,15 @@ mod tests {
                 });
             }
 
-            let config = GameConfig { 
-                players, 
-                rng_seed: 0, 
-                blind_size: 20, 
-                min_raise: 10, 
-                starting_chips: 1000, 
-                special_card_limit: 3, 
-                deck_type: DeckType::Standard, 
-                max_players: player_count + bot_count, 
+            let config = GameConfig {
+                players,
+                rng_seed: 0,
+                blind_size: 20,
+                min_raise: 10,
+                starting_chips: 1000,
+                special_card_limit: 3,
+                deck_type: DeckType::Standard,
+                max_players: player_count + bot_count,
                 round_limit: 30,
                 max_bet_multiplier: None,
             };
@@ -6364,8 +6663,6 @@ mod tests {
 
         #[test]
         fn test_all_ai_types_can_be_configured_and_play() {
-            // Verify that all AI presets (Safe, Risky, Smart, Random) can be initialized,
-            // integrated into a game configuration, and produce valid poker actions.
             let ai_types = [AIType::Safe, AIType::Risky, AIType::Smart, AIType::Random];
 
             for (idx, ai_type) in ai_types.into_iter().enumerate() {
@@ -6390,11 +6687,8 @@ mod tests {
                 assert!(game.start().is_ok());
 
                 let mut ai = AI::new(ai_type);
-                let actions = ai.calculate_next_action(1, &mut game);
-                assert!(!actions.is_empty(), "AI of type {:?} should produce at least one action", ai_type);
-                for action in &actions {
-                    assert!(matches!(action, Action::Call | Action::Raise { .. } | Action::Fold));
-                }
+                let action = ai.choose_next_action(1, &mut game);
+                assert!(matches!(action, Action::Call | Action::Raise { .. } | Action::Fold));
             }
         }
 
@@ -6403,34 +6697,36 @@ mod tests {
             let mut game = get_test_game(2, 0);
             let mut ai = AI::new(AIType::Smart);
 
-            // Act in preflop
-            let preflop_actions = ai.calculate_next_action(0, &mut game);
-            assert!(!preflop_actions.is_empty());
+            let preflop_action = ai.choose_next_action(0, &mut game);
+            assert!(matches!(preflop_action, Action::Call | Action::Raise { .. } | Action::Fold));
 
-            // Advance street and reset round-specific state
-            ai.update_round_parameters();
+            ai.on_turn_end();
+            ai.on_new_street();
 
-            // AI calculates fresh actions on Flop
             game.round = Round::Flop;
             game.community = vec![
                 ExpandedCard::get_card("2", "s"),
                 ExpandedCard::get_card("7", "h"),
                 ExpandedCard::get_card("k", "d"),
             ];
-            let flop_actions = ai.calculate_next_action(0, &mut game);
-            assert!(!flop_actions.is_empty());
+            let flop_action = ai.choose_next_action(0, &mut game);
+            assert!(matches!(flop_action, Action::Call | Action::Raise { .. } | Action::Fold));
         }
 
         #[test]
         fn test_ai_facing_bet_behavior() {
             let mut game = get_test_game(2, 0);
 
-            // 1. Calling an affordable bet: facing a small raise within budget
+            // 1. Calling an affordable small raise with a decent pair
             let mut ai_caller = AI::new(AIType::Safe);
             game.bet = 30;
             game.players[0].round_bet = 20;
-            let call_actions = ai_caller.calculate_next_action(0, &mut game);
-            assert_eq!(call_actions, vec![Action::Call]);
+            game.players[0].cards = vec![
+                ExpandedCard::get_card("j", "s"),
+                ExpandedCard::get_card("j", "h"),
+            ];
+            let call_action = ai_caller.choose_next_action(0, &mut game);
+            assert_eq!(call_action, Action::Call);
 
             // 2. Folding when facing an overwhelming bet with weak holdings
             let mut ai_folder = AI::new(AIType::Safe);
@@ -6440,8 +6736,8 @@ mod tests {
                 ExpandedCard::get_card("2", "c"),
                 ExpandedCard::get_card("7", "d"),
             ];
-            let fold_actions = ai_folder.calculate_next_action(0, &mut game);
-            assert_eq!(fold_actions, vec![Action::Fold]);
+            let fold_action = ai_folder.choose_next_action(0, &mut game);
+            assert_eq!(fold_action, Action::Fold);
 
             // 3. Re-raising with a dominant hand
             let mut ai_raiser = AI::new(AIType::Risky);
@@ -6454,8 +6750,8 @@ mod tests {
                 ExpandedCard::get_card("k", "s"),
                 ExpandedCard::get_card("a", "s"),
             ];
-            let raise_actions = ai_raiser.calculate_next_action(0, &mut game);
-            assert!(matches!(raise_actions.first(), Some(Action::Raise { .. })));
+            let raise_action = ai_raiser.choose_next_action(0, &mut game);
+            assert!(matches!(raise_action, Action::Raise { .. }));
 
             // 4. Calling when player is already at the table's max bet limit
             let mut ai_max_bet = AI::new(AIType::Safe);
@@ -6463,8 +6759,8 @@ mod tests {
             game.players[0].total_bet = 100;
             game.bet = 200;
             game.players[0].round_bet = 20;
-            let max_actions = ai_max_bet.calculate_next_action(0, &mut game);
-            assert_eq!(max_actions, vec![Action::Call]);
+            let max_action = ai_max_bet.choose_next_action(0, &mut game);
+            assert_eq!(max_action, Action::Call);
 
             // 5. Calling when player has no chips left to raise
             let mut ai_all_in = AI::new(AIType::Risky);
@@ -6473,8 +6769,8 @@ mod tests {
             game.players[0].chips = 0;
             game.bet = 100;
             game.players[0].round_bet = 20;
-            let all_in_actions = ai_all_in.calculate_next_action(0, &mut game);
-            assert_eq!(all_in_actions, vec![Action::Call]);
+            let all_in_action = ai_all_in.choose_next_action(0, &mut game);
+            assert_eq!(all_in_action, Action::Call);
         }
 
         #[test]
@@ -6489,8 +6785,8 @@ mod tests {
                 ExpandedCard::get_card("2", "c"),
                 ExpandedCard::get_card("7", "d"),
             ];
-            let check_actions = ai_checker.calculate_next_action(0, &mut game);
-            assert_eq!(check_actions, vec![Action::Call]);
+            let check_action = ai_checker.choose_next_action(0, &mut game);
+            assert_eq!(check_action, Action::Call);
 
             // 2. Value-betting / Raising when holding a premium hand
             let mut ai_value_better = AI::new(AIType::Risky);
@@ -6504,8 +6800,8 @@ mod tests {
                 ExpandedCard::get_card("k", "s"),
                 ExpandedCard::get_card("a", "s"),
             ];
-            let value_actions = ai_value_better.calculate_next_action(0, &mut game);
-            assert!(matches!(value_actions.first(), Some(Action::Raise { .. })));
+            let value_action = ai_value_better.choose_next_action(0, &mut game);
+            assert!(matches!(value_action, Action::Raise { .. }));
 
             // 3. Checking when already at table max-bet limit
             let mut ai_at_max = AI::new(AIType::Risky);
@@ -6513,49 +6809,8 @@ mod tests {
             game.players[0].total_bet = 100;
             game.bet = 20;
             game.players[0].round_bet = 20;
-            let at_max_actions = ai_at_max.calculate_next_action(0, &mut game);
-            assert_eq!(at_max_actions, vec![Action::Call]);
-        }
-
-        #[test]
-        fn test_ai_budget_behavior_across_streets() {
-            let mut game = get_test_game(2, 0);
-            let ai = AI::new(AIType::Smart);
-            let mut player = game.players[0].clone();
-
-            // Preflop: budget scales with stack size and respects chip cap
-            game.round = Round::Preflop;
-            player.chips = 1000;
-            let budget_deep = ai.calculate_round_budget(&player, &mut game, 0.5);
-            player.chips = 200;
-            let budget_short = ai.calculate_round_budget(&player, &mut game, 0.5);
-            assert!(budget_deep > budget_short, "Deeper stack should have higher preflop budget");
-            assert!(budget_short <= 200, "Budget cannot exceed chip stack");
-
-            // Post-preflop (Flop/Turn/River): budget increases with hand strength
-            game.round = Round::Flop;
-            player.chips = 800;
-            let budget_weak_hand = ai.calculate_round_budget(&player, &mut game, 0.1);
-            let budget_strong_hand = ai.calculate_round_budget(&player, &mut game, 0.9);
-            assert!(
-                budget_strong_hand > budget_weak_hand,
-                "Stronger hand must produce a higher post-preflop budget"
-            );
-            assert!(budget_strong_hand <= player.chips);
-
-            // Sunk cost effect: bot with committed chips allocates more budget to defend its investment
-            let mut committed_ai = AI::new(AIType::Smart);
-            game.round = Round::Turn;
-            let budget_no_commit = committed_ai.calculate_round_budget(&player, &mut game, 0.5);
-            // Simulate committed bets through a previous raise in this hand
-            game.bet = 200;
-            game.players[0].round_bet = 20;
-            let _ = committed_ai.calculate_next_action(0, &mut game);
-            let budget_with_commit = committed_ai.calculate_round_budget(&player, &mut game, 0.5);
-            assert!(
-                budget_with_commit >= budget_no_commit,
-                "Sunk cost commitment should not decrease round budget"
-            );
+            let at_max_action = ai_at_max.choose_next_action(0, &mut game);
+            assert_eq!(at_max_action, Action::Call);
         }
 
         #[test]
@@ -6563,10 +6818,23 @@ mod tests {
             let mut game = get_test_game(2, 0);
             let ai = AI::new(AIType::Smart);
 
-            // 1. Empty cards have zero value
-            assert_eq!(ai.calculate_hand_value(&vec![], &game), 0.0);
+            // 1. Empty cards with empty community have zero value
+            assert_eq!(ai.evaluate_cards(&[], &game, None).effective_strength, 0.0);
 
-            // 2. Relative poker hand rankings: every tier must evaluate stronger than the tier below it
+            // 2. Preflop Chen-style ranking accuracy
+            let aa = [ExpandedCard::get_card("a", "s"), ExpandedCard::get_card("a", "h")];
+            let kk = [ExpandedCard::get_card("k", "s"), ExpandedCard::get_card("k", "h")];
+            let aks = [ExpandedCard::get_card("a", "s"), ExpandedCard::get_card("k", "s")];
+            let aqo = [ExpandedCard::get_card("a", "s"), ExpandedCard::get_card("q", "h")];
+            let c72o = [ExpandedCard::get_card("7", "c"), ExpandedCard::get_card("2", "d")];
+            let v_aa = ai.evaluate_cards(&aa, &game, None).effective_strength;
+            let v_kk = ai.evaluate_cards(&kk, &game, None).effective_strength;
+            let v_aks = ai.evaluate_cards(&aks, &game, None).effective_strength;
+            let v_aqo = ai.evaluate_cards(&aqo, &game, None).effective_strength;
+            let v_72o = ai.evaluate_cards(&c72o, &game, None).effective_strength;
+            assert!(v_aa > v_kk && v_kk > v_aks && v_aks > v_aqo && v_aqo > v_72o);
+
+            // 3. Postflop relative hand tier monotonicity + kickers
             let high_card = vec![
                 ExpandedCard::get_card("2", "s"),
                 ExpandedCard::get_card("4", "h"),
@@ -6638,16 +6906,16 @@ mod tests {
                 ExpandedCard::get_card("a", "s"),
             ];
 
-            let v_high = ai.calculate_hand_value(&high_card, &game);
-            let v_pair = ai.calculate_hand_value(&pair, &game);
-            let v_two_pair = ai.calculate_hand_value(&two_pair, &game);
-            let v_trips = ai.calculate_hand_value(&trips, &game);
-            let v_straight = ai.calculate_hand_value(&straight, &game);
-            let v_flush = ai.calculate_hand_value(&flush, &game);
-            let v_full_house = ai.calculate_hand_value(&full_house, &game);
-            let v_quads = ai.calculate_hand_value(&quads, &game);
-            let v_straight_flush = ai.calculate_hand_value(&straight_flush, &game);
-            let v_royal_flush = ai.calculate_hand_value(&royal_flush, &game);
+            let v_high = ai.evaluate_cards(&high_card, &game, None).effective_strength;
+            let v_pair = ai.evaluate_cards(&pair, &game, None).effective_strength;
+            let v_two_pair = ai.evaluate_cards(&two_pair, &game, None).effective_strength;
+            let v_trips = ai.evaluate_cards(&trips, &game, None).effective_strength;
+            let v_straight = ai.evaluate_cards(&straight, &game, None).effective_strength;
+            let v_flush = ai.evaluate_cards(&flush, &game, None).effective_strength;
+            let v_full_house = ai.evaluate_cards(&full_house, &game, None).effective_strength;
+            let v_quads = ai.evaluate_cards(&quads, &game, None).effective_strength;
+            let v_straight_flush = ai.evaluate_cards(&straight_flush, &game, None).effective_strength;
+            let v_royal_flush = ai.evaluate_cards(&royal_flush, &game, None).effective_strength;
 
             assert!(v_pair > v_high, "Pair must rank above High Card");
             assert!(v_two_pair > v_pair, "Two Pair must rank above Pair");
@@ -6659,9 +6927,7 @@ mod tests {
             assert!(v_straight_flush > v_quads, "Straight Flush must rank above Four of a Kind");
             assert!(v_royal_flush > v_straight_flush, "Royal Flush must rank above Straight Flush");
 
-            // 3. Street dynamics for drawing hands:
-            // A 4-to-a-royal draw has highest potential on the Flop (2 cards to come),
-            // reduced potential on the Turn (1 card to come), and no draw bonus on the River.
+            // 4. Street dynamics for drawing hands on Flop/Turn/River
             let drawing_hand = vec![
                 ExpandedCard::get_card("10", "s"),
                 ExpandedCard::get_card("j", "s"),
@@ -6671,23 +6937,657 @@ mod tests {
             ];
 
             game.round = Round::Flop;
-            let val_flop = ai.calculate_hand_value(&drawing_hand, &game);
+            let val_flop = ai.evaluate_cards(&drawing_hand, &game, None).effective_strength;
 
             game.round = Round::Turn;
-            let val_turn = ai.calculate_hand_value(&drawing_hand, &game);
+            let val_turn = ai.evaluate_cards(&drawing_hand, &game, None).effective_strength;
 
             game.round = Round::River;
-            let val_river = ai.calculate_hand_value(&drawing_hand, &game);
+            let val_river = ai.evaluate_cards(&drawing_hand, &game, None).effective_strength;
 
             assert!(val_flop > val_turn, "Drawing potential on Flop must exceed Turn");
             assert!(val_turn > val_river, "Drawing potential on Turn must exceed River");
 
-            // 4. Board penalty: when winning combination is on community board, value is discounted
-            game.community = pair.clone();
-            let val_on_board = ai.calculate_hand_value(&pair, &game);
-            game.community.clear();
-            let val_in_hand = ai.calculate_hand_value(&pair, &game);
-            assert!(val_on_board < val_in_hand, "Playing the board must discount hand value");
+            // 5. Playing the board discount vs owning the pair in hole cards
+            game.community = vec![
+                ExpandedCard::get_card("k", "s"),
+                ExpandedCard::get_card("k", "h"),
+                ExpandedCard::get_card("9", "d"),
+                ExpandedCard::get_card("6", "c"),
+                ExpandedCard::get_card("4", "s"),
+            ];
+            let rag_hole = vec![ExpandedCard::get_card("2", "c"), ExpandedCard::get_card("3", "d")];
+            let val_on_board = ai.evaluate_cards(&rag_hole, &game, None).effective_strength;
+            let k_top_pair = vec![ExpandedCard::get_card("k", "d"), ExpandedCard::get_card("a", "c")];
+            let val_real_trips = ai.evaluate_cards(&k_top_pair, &game, None).effective_strength;
+            assert!(val_on_board < 0.25 && val_real_trips > val_on_board);
+        }
+
+        #[test]
+        fn test_ai_board_awareness_invalidations_and_visible_opponents() {
+            let mut game = get_test_game(2, 0);
+            let ai = AI::new(AIType::Smart);
+            let p0_id = game.players[0].id;
+            game.round = Round::Flop;
+
+            // Top pair vs bottom pair on same board, and top pair + A kicker vs 2 kicker
+            game.community = vec![
+                ExpandedCard::get_card("k", "d"),
+                ExpandedCard::get_card("8", "c"),
+                ExpandedCard::get_card("4", "h"),
+            ];
+            let top_a = [ExpandedCard::get_card("k", "s"), ExpandedCard::get_card("a", "d")];
+            let top_2 = [ExpandedCard::get_card("k", "s"), ExpandedCard::get_card("2", "d")];
+            let bottom = [ExpandedCard::get_card("4", "s"), ExpandedCard::get_card("5", "d")];
+            let s_top_a = ai.evaluate_cards(&top_a, &game, Some(p0_id)).effective_strength;
+            let s_top_2 = ai.evaluate_cards(&top_2, &game, Some(p0_id)).effective_strength;
+            let s_bottom = ai.evaluate_cards(&bottom, &game, Some(p0_id)).effective_strength;
+            assert!(s_top_a > s_top_2 && s_top_2 > s_bottom);
+
+            // Wet 4-flush board penalizes a pair compared to a dry board
+            let dry_board = vec![
+                ExpandedCard::get_card("k", "d"),
+                ExpandedCard::get_card("7", "c"),
+                ExpandedCard::get_card("2", "h"),
+                ExpandedCard::get_card("9", "s"),
+            ];
+            let wet_4flush_board = vec![
+                ExpandedCard::get_card("k", "h"),
+                ExpandedCard::get_card("7", "h"),
+                ExpandedCard::get_card("3", "h"),
+                ExpandedCard::get_card("9", "h"),
+            ];
+            game.round = Round::Turn;
+            game.community = dry_board;
+            let on_dry = ai.evaluate_cards(&top_a, &game, None).effective_strength;
+            game.community = wet_4flush_board.clone();
+            let on_wet = ai.evaluate_cards(&top_a, &game, None).effective_strength;
+            assert!(on_dry > on_wet, "Pair must be penalized on 4-flush board");
+
+            // Invalidating Flush clears the flush danger penalty
+            let flush_inv = SpecialCard::InvalidateFlush;
+            game.players[0].special_cards.push(flush_inv);
+            let _ = flush_inv.use_card(p0_id, None, None, Some(0), &mut game, &mut Vec::new());
+            let texture = BoardTexture::analyse(&game.community, &game);
+            assert_eq!(texture.flush_threat, 0.0);
+            let after_inv = ai.evaluate_cards(&top_a, &game, None).effective_strength;
+            assert!(after_inv > on_wet, "Invalidated Flush should remove flush penalty");
+            game.special = SpecialState::default();
+
+            // Legally visible opponent Flush reduces bot's perceived strength of a Pair
+            game.community = vec![
+                ExpandedCard::get_card("k", "d"),
+                ExpandedCard::get_card("7", "d"),
+                ExpandedCard::get_card("2", "d"),
+            ];
+            let without_vis = ai.evaluate_cards(&top_a, &game, Some(p0_id)).effective_strength;
+            game.players[1].cards = vec![
+                ExpandedCard::get_card("a", "d"),
+                ExpandedCard::get_card("q", "d"),
+            ];
+            game.players[1].card_visibility = vec![vec![p0_id], vec![p0_id]];
+            let with_vis = ai.evaluate_cards(&top_a, &game, Some(p0_id)).effective_strength;
+            assert!(with_vis < without_vis, "Visible winning opponent hand must lower perceived strength");
+        }
+
+        #[test]
+        fn test_ai_blackjack_and_special_card_usage() {
+            // 1. WithdrawBet is chosen instead of folding when chips are invested
+            let mut game = get_test_game(1, 1);
+            let bot_idx = game
+                .players
+                .iter()
+                .position(|p| matches!(p.player_type, PlayerType::Computer(_)))
+                .unwrap();
+            game.players[bot_idx].player_type = PlayerType::Computer(AI::new(AIType::Safe));
+            game.players[bot_idx].cards = vec![
+                ExpandedCard::get_card("2", "c"),
+                ExpandedCard::get_card("7", "d"),
+            ];
+            game.players[bot_idx].total_bet = 100;
+            game.players[bot_idx].round_bet = 20;
+            game.bet = 900;
+            game.players[bot_idx].special_cards = vec![SpecialCard::WithdrawBet];
+            let ai_wb = AI::new(AIType::Safe);
+            assert_eq!(
+                ai_wb.evaluate_cards(&game.players[bot_idx].cards, &game, None).effective_strength < 0.3,
+                true
+            );
+            let mut bot = AI::new(AIType::Safe);
+            let wb_action = bot.choose_next_action(bot_idx, &mut game);
+            assert_eq!(
+                wb_action,
+                Action::PlaySpecial {
+                    card: SpecialCard::WithdrawBet,
+                    target_id: None,
+                    card_index: None,
+                    slot_index: Some(0),
+                }
+            );
+
+            // 2. Blackjack card played in Preflop when holding 20 vs weak hand, NOT played on Flop
+            let mut bj_game = get_test_game(1, 1);
+            let b_idx = bj_game
+                .players
+                .iter()
+                .position(|p| matches!(p.player_type, PlayerType::Computer(_)))
+                .unwrap();
+            bj_game.round = Round::Preflop;
+            bj_game.community.clear();
+            bj_game.players[b_idx].cards = vec![
+                ExpandedCard::get_card("10", "s"),
+                ExpandedCard::get_card("k", "d"),
+            ];
+            bj_game.players[b_idx].special_cards = vec![SpecialCard::Blackjack];
+            let mut bj_bot = AI::new(AIType::Smart);
+            let bj_action = bj_bot.choose_next_action(b_idx, &mut bj_game);
+            assert_eq!(
+                bj_action,
+                Action::PlaySpecial {
+                    card: SpecialCard::Blackjack,
+                    target_id: None,
+                    card_index: None,
+                    slot_index: Some(0),
+                }
+            );
+            bj_game.round = Round::Flop;
+            bj_game.community = vec![
+                ExpandedCard::get_card("2", "c"),
+                ExpandedCard::get_card("5", "d"),
+                ExpandedCard::get_card("8", "h"),
+            ];
+            let mut bj_bot_flop = AI::new(AIType::Smart);
+            assert!(
+                !matches!(
+                    bj_bot_flop.choose_next_action(b_idx, &mut bj_game),
+                    Action::PlaySpecial { card: SpecialCard::Blackjack, .. }
+                ),
+                "Blackjack must not be played after Preflop"
+            );
+
+            // 3. InvalidateFlush played on 3-flush board when holding Pair, NOT played when holding Flush
+            let mut inv_game = get_test_game(2, 0);
+            inv_game.round = Round::Flop;
+            inv_game.community = vec![
+                ExpandedCard::get_card("a", "h"),
+                ExpandedCard::get_card("9", "h"),
+                ExpandedCard::get_card("4", "h"),
+            ];
+            inv_game.players[0].cards = vec![
+                ExpandedCard::get_card("9", "c"),
+                ExpandedCard::get_card("k", "d"),
+            ];
+            inv_game.players[0].special_cards = vec![SpecialCard::InvalidateFlush];
+            let mut inv_bot = AI::new(AIType::Smart);
+            assert_eq!(
+                inv_bot.choose_next_action(0, &mut inv_game),
+                Action::PlaySpecial {
+                    card: SpecialCard::InvalidateFlush,
+                    target_id: None,
+                    card_index: None,
+                    slot_index: Some(0),
+                }
+            );
+
+            inv_game.players[0].cards = vec![
+                ExpandedCard::get_card("k", "h"),
+                ExpandedCard::get_card("q", "h"),
+            ];
+            assert!(!matches!(
+                inv_bot.choose_next_action(0, &mut inv_game),
+                Action::PlaySpecial {
+                    card: SpecialCard::InvalidateFlush,
+                    ..
+                }
+            ));
+
+            // 4. Recycler discards a dead postflop DraftStar
+            let mut rec_game = get_test_game(2, 0);
+            rec_game.round = Round::Flop;
+            rec_game.players[0].special_cards = vec![SpecialCard::Recycler, SpecialCard::DraftStar];
+            rec_game.players[0].cards = vec![
+                ExpandedCard::get_card("k", "s"),
+                ExpandedCard::get_card("k", "d"),
+            ];
+            let mut rec_bot = AI::new(AIType::Smart);
+            assert_eq!(
+                rec_bot.choose_next_action(0, &mut rec_game),
+                Action::DiscardSpecial { card_index: 1 }
+            );
+
+            // 5. Draft choice prefers high-value card over low-value common card
+            let draft_choice = rec_bot.choose_draft_option(
+                &[SpecialCard::DrawClub, SpecialCard::ExtraSlot],
+                0,
+                &rec_game,
+            );
+            assert_eq!(draft_choice, 1);
+
+            // 6. Bot turn cap prevents infinite loop when SpecialRefunder or multiple specials exist
+            let mut cap_game = get_test_game(1, 1);
+            let cap_bot_idx = cap_game
+                .players
+                .iter()
+                .position(|p| matches!(p.player_type, PlayerType::Computer(_)))
+                .unwrap();
+            let cap_human_idx = 1 - cap_bot_idx;
+            let cap_human_id = cap_game.players[cap_human_idx].id;
+            cap_game.special.set_extra_special_capacity(cap_game.players[cap_bot_idx].id, 3);
+            cap_game.players[cap_bot_idx].special_cards = vec![
+                SpecialCard::ChipBoost,
+                SpecialCard::ChipBoost,
+                SpecialCard::ChipBoost,
+                SpecialCard::ChipBoost,
+                SpecialCard::ChipBoost,
+            ];
+            cap_game.turn_index = cap_human_idx;
+            let evs = cap_game.player_move(cap_human_id, crate::Action::Call).unwrap();
+            let special_plays = evs
+                .iter()
+                .filter(|e| {
+                    e.actor_id == Some(cap_game.players[cap_bot_idx].id)
+                        && matches!(e.action, MoveAction::Action { action: Action::PlaySpecial { .. }, .. })
+                })
+                .count();
+            assert!(special_plays <= 3, "Bot must respect max_specials_per_turn cap");
+        }
+
+        #[test]
+        fn test_ai_archetypes_diverge_on_borderline_hands_and_persist_state() {
+            let mut game = get_test_game(2, 0);
+            game.round = Round::Flop;
+            game.community = vec![
+                ExpandedCard::get_card("k", "d"),
+                ExpandedCard::get_card("9", "c"),
+                ExpandedCard::get_card("3", "s"),
+            ];
+            game.players[0].cards = vec![
+                ExpandedCard::get_card("a", "h"),
+                ExpandedCard::get_card("k", "s"),
+            ];
+            game.players[0].chips = 1000;
+            game.players[0].round_bet = 20;
+            game.bet = 160; // sizable raise against top pair top kicker
+
+            let mut safe_bot = AI::new(AIType::Safe);
+            let mut risky_bot = AI::new(AIType::Risky);
+            // Facing a pot-sized bet with Top Pair Top Kicker: Safe folds, Risky calls.
+            game.round_pool = 120;
+            game.bet = 160;
+            let safe_decision = safe_bot.choose_next_action(0, &mut game);
+            let risky_decision = risky_bot.choose_next_action(0, &mut game);
+            assert_ne!(safe_decision, risky_decision);
+
+            // Risky raises on checked-to top pair at least within its max_raises_per_street cap, then stops raising.
+            let mut loop_bot = AI::new(AIType::Risky);
+            game.bet = 20;
+            game.players[0].round_bet = 20;
+            game.players[0].cards = vec![
+                ExpandedCard::get_card("10", "s"),
+                ExpandedCard::get_card("j", "s"),
+                ExpandedCard::get_card("q", "s"),
+                ExpandedCard::get_card("k", "s"),
+                ExpandedCard::get_card("a", "s"),
+            ];
+            let mut raises = 0;
+            for _ in 0..5 {
+                if matches!(loop_bot.choose_next_action(0, &mut game), Action::Raise { .. }) {
+                    raises += 1;
+                }
+            }
+            assert_eq!(raises, loop_bot.profile().max_raises_per_street());
+        }
+
+        #[test]
+        fn test_made_hand_tiers_strictly_non_overlapping() {
+            let mut game = get_test_game(2, 0);
+            let ai = AI::new(AIType::Smart);
+            game.round = Round::Turn;
+
+            // Even worst-case TwoPair on a paired board must still score higher made_strength than AA overpair,
+            // while effective_strength drops via board_penalty on wet/paired boards.
+            game.community = vec![
+                ExpandedCard::get_card("8", "c"),
+                ExpandedCard::get_card("8", "d"),
+                ExpandedCard::get_card("5", "h"),
+                ExpandedCard::get_card("2", "s"),
+            ];
+            let low_two_pair_hole = [ExpandedCard::get_card("3", "c"), ExpandedCard::get_card("3", "d")];
+            let eval_two_pair = ai.evaluate_cards(&low_two_pair_hole, &game, None);
+
+            game.community = vec![
+                ExpandedCard::get_card("k", "c"),
+                ExpandedCard::get_card("7", "d"),
+                ExpandedCard::get_card("4", "h"),
+                ExpandedCard::get_card("2", "s"),
+            ];
+            let aa_overpair_hole = [ExpandedCard::get_card("a", "c"), ExpandedCard::get_card("a", "d")];
+            let eval_overpair = ai.evaluate_cards(&aa_overpair_hole, &game, None);
+
+            assert_eq!(eval_two_pair.hand_type, HandType::TwoPair);
+            assert_eq!(eval_overpair.hand_type, HandType::Pair);
+            assert!(
+                eval_two_pair.made_strength > eval_overpair.made_strength,
+                "Lowest TwoPair on paired board ({}) must outrank highest Pair ({})",
+                eval_two_pair.made_strength,
+                eval_overpair.made_strength
+            );
+            assert!(eval_two_pair.board_penalty > 0.0);
+
+            // Even worst-case Flush on a 4-flush board must outrank Ace-high Straight in made_strength.
+            game.community = vec![
+                ExpandedCard::get_card("a", "h"),
+                ExpandedCard::get_card("k", "h"),
+                ExpandedCard::get_card("q", "h"),
+                ExpandedCard::get_card("9", "h"),
+            ];
+            let low_flush_hole = [ExpandedCard::get_card("3", "h"), ExpandedCard::get_card("4", "c")];
+            let eval_flush = ai.evaluate_cards(&low_flush_hole, &game, None);
+
+            game.community = vec![
+                ExpandedCard::get_card("a", "s"),
+                ExpandedCard::get_card("k", "d"),
+                ExpandedCard::get_card("q", "c"),
+                ExpandedCard::get_card("2", "h"),
+            ];
+            let broadway_hole = [ExpandedCard::get_card("j", "s"), ExpandedCard::get_card("10", "d")];
+            let eval_straight = ai.evaluate_cards(&broadway_hole, &game, None);
+
+            assert_eq!(eval_flush.hand_type, HandType::Flush);
+            assert_eq!(eval_straight.hand_type, HandType::Straight);
+            assert!(
+                eval_flush.made_strength > eval_straight.made_strength,
+                "Low Flush on 4-flush board ({}) must outrank Ace-high Straight ({})",
+                eval_flush.made_strength,
+                eval_straight.made_strength
+            );
+            assert!(eval_flush.board_penalty > 0.0);
+        }
+
+        #[test]
+        fn test_custom_profiles_diverge_across_betting_bluffing_specials_and_drafts() {
+            // (a) Borderline call/fold divergence driven by caution vs aggression
+            let mut call_game = get_test_game(2, 0);
+            call_game.round = Round::Flop;
+            call_game.community = vec![
+                ExpandedCard::get_card("k", "d"),
+                ExpandedCard::get_card("9", "c"),
+                ExpandedCard::get_card("3", "s"),
+            ];
+            call_game.players[0].cards = vec![
+                ExpandedCard::get_card("a", "h"),
+                ExpandedCard::get_card("k", "s"),
+            ];
+            call_game.players[0].chips = 1000;
+            call_game.players[0].round_bet = 20;
+            call_game.round_pool = 160;
+            call_game.bet = 120;
+
+            let cautious_profile = BotProfile {
+                aggression: 0.10,
+                caution: 0.95,
+                intelligence: 0.85,
+                bluff: 0.0,
+                randomness: 0.0,
+            };
+            let aggressive_profile = BotProfile {
+                aggression: 0.95,
+                caution: 0.05,
+                intelligence: 0.50,
+                bluff: 0.40,
+                randomness: 0.0,
+            };
+
+            let mut cautious_folds = 0usize;
+            let mut aggressive_continues = 0usize;
+            for trial in 0..10u64 {
+                call_game.ctx.rng = rand_chacha::ChaCha12Rng::seed_from_u64(100 + trial);
+                let mut b_cautious = AI::with_profile(cautious_profile);
+                if matches!(b_cautious.choose_next_action(0, &mut call_game), Action::Fold) {
+                    cautious_folds += 1;
+                }
+                let mut b_aggr = AI::with_profile(aggressive_profile);
+                if !matches!(b_aggr.choose_next_action(0, &mut call_game), Action::Fold) {
+                    aggressive_continues += 1;
+                }
+            }
+            assert!(cautious_folds >= 8);
+            assert!(aggressive_continues >= 8);
+
+            // (b) River pure bluffing works with bluff > 0 and draw_equity == 0 (no AIType::Random special case)
+            let mut river_game = get_test_game(2, 0);
+            river_game.round = Round::River;
+            river_game.bet = 20;
+            river_game.players[0].round_bet = 20;
+            river_game.players[0].chips = 1000;
+            river_game.community = vec![
+                ExpandedCard::get_card("k", "s"),
+                ExpandedCard::get_card("q", "s"),
+                ExpandedCard::get_card("j", "d"),
+                ExpandedCard::get_card("9", "c"),
+                ExpandedCard::get_card("4", "h"),
+            ];
+            river_game.players[0].cards = vec![
+                ExpandedCard::get_card("2", "c"),
+                ExpandedCard::get_card("7", "d"),
+            ];
+            let honest_profile = BotProfile {
+                aggression: 0.40,
+                caution: 0.50,
+                intelligence: 0.85,
+                bluff: 0.0,
+                randomness: 0.0,
+            };
+            let bluffer_profile = BotProfile {
+                aggression: 0.85,
+                caution: 0.15,
+                intelligence: 0.75,
+                bluff: 0.90,
+                randomness: 0.0,
+            };
+            let mut honest_raises = 0usize;
+            let mut bluffer_raises = 0usize;
+            for trial in 0..30u64 {
+                river_game.ctx.rng = rand_chacha::ChaCha12Rng::seed_from_u64(200 + trial);
+                let mut honest = AI::with_profile(honest_profile);
+                if matches!(honest.choose_next_action(0, &mut river_game), Action::Raise { .. }) {
+                    honest_raises += 1;
+                }
+                let mut bluffer = AI::with_profile(bluffer_profile);
+                if matches!(bluffer.choose_next_action(0, &mut river_game), Action::Raise { .. }) {
+                    bluffer_raises += 1;
+                }
+            }
+            assert_eq!(honest_raises, 0);
+            assert!(bluffer_raises >= 5, "High-bluff profile should pure-bluff on River");
+
+            // (c) Special-card willingness diverges cleanly: AnteUp vs InvalidateFlush
+            let mut sp_game = get_test_game(2, 0);
+            sp_game.round = Round::Flop;
+            sp_game.community = vec![
+                ExpandedCard::get_card("a", "h"),
+                ExpandedCard::get_card("9", "h"),
+                ExpandedCard::get_card("4", "h"),
+            ];
+            sp_game.players[0].cards = vec![
+                ExpandedCard::get_card("a", "s"),
+                ExpandedCard::get_card("a", "d"),
+            ];
+            sp_game.players[0].special_cards = vec![SpecialCard::AnteUp];
+            let mut c_bot = AI::with_profile(cautious_profile);
+            let mut a_bot = AI::with_profile(aggressive_profile);
+            assert!(!matches!(
+                c_bot.choose_next_action(0, &mut sp_game),
+                Action::PlaySpecial { card: SpecialCard::AnteUp, .. }
+            ));
+            assert!(matches!(
+                a_bot.choose_next_action(0, &mut sp_game),
+                Action::PlaySpecial { card: SpecialCard::AnteUp, .. }
+            ));
+
+            // (d) Draft selection diverges on equal-rarity (Common) cards by role affinity
+            let draft_options = [SpecialCard::ReplaceCardCommunity, SpecialCard::RaiseBlock];
+            let c_draft_bot = AI::with_profile(cautious_profile);
+            let b_draft_bot = AI::with_profile(bluffer_profile);
+            assert_eq!(c_draft_bot.choose_draft_option(&draft_options, 0, &sp_game), 0);
+            assert_eq!(b_draft_bot.choose_draft_option(&draft_options, 0, &sp_game), 1);
+
+            // (e) High-randomness profile exhibits stochastic non-determinism across draws
+            let mut chaos_game = get_test_game(2, 0);
+            chaos_game.round = Round::Turn;
+            chaos_game.community = vec![
+                ExpandedCard::get_card("k", "d"),
+                ExpandedCard::get_card("9", "c"),
+                ExpandedCard::get_card("3", "s"),
+                ExpandedCard::get_card("7", "h"),
+            ];
+            chaos_game.players[0].cards = vec![
+                ExpandedCard::get_card("k", "h"),
+                ExpandedCard::get_card("10", "s"),
+            ];
+            chaos_game.players[0].chips = 1000;
+            chaos_game.players[0].round_bet = 20;
+            chaos_game.round_pool = 100;
+            chaos_game.bet = 100;
+            let erratic_profile = BotProfile {
+                aggression: 0.50,
+                caution: 0.45,
+                intelligence: 0.25,
+                bluff: 0.35,
+                randomness: 0.95,
+            };
+            let mut seen_fold = false;
+            let mut seen_call = false;
+            let mut seen_raise = false;
+            for trial in 0..40u64 {
+                chaos_game.ctx.rng = rand_chacha::ChaCha12Rng::seed_from_u64(300 + trial);
+                let mut erratic = AI::with_profile(erratic_profile);
+                match erratic.choose_next_action(0, &mut chaos_game) {
+                    Action::Fold => seen_fold = true,
+                    Action::Call => seen_call = true,
+                    Action::Raise { .. } => seen_raise = true,
+                    _ => {}
+                }
+            }
+            assert!(
+                (seen_fold as u8 + seen_call as u8 + seen_raise as u8) >= 2,
+                "High-randomness bot must mix actions stochastically on borderline spots"
+            );
+        }
+
+        #[test]
+        fn test_smart_bot_preflop_calling_and_ante_flop_special_incentives() {
+            let mut game = get_test_game(2, 0);
+            game.round = Round::Preflop;
+            game.bet = 20;
+            game.round_pool = 30;
+            game.players[0].round_bet = 10;
+            game.players[0].total_bet = 10;
+            game.players[0].chips = 1000;
+            game.ctx.special_card_limit = 4;
+            game.players[0].special_cards.clear();
+            // Medium-playable suited connector should rarely fold preflop to a 10-chip complete
+            game.players[0].cards = vec![
+                ExpandedCard::get_card("8", "h"),
+                ExpandedCard::get_card("7", "h"),
+            ];
+
+            let mut calls_or_raises = 0usize;
+            for trial in 0..30u64 {
+                game.ctx.rng = rand_chacha::ChaCha12Rng::seed_from_u64(500 + trial);
+                let mut smart = AI::new(AIType::Smart);
+                if !matches!(smart.choose_next_action(0, &mut game), Action::Fold) {
+                    calls_or_raises += 1;
+                }
+            }
+            assert!(
+                calls_or_raises >= 24,
+                "Smart bot should defend cheap preflop opens with playable hands for flop equity/special card (continued {}/30)",
+                calls_or_raises
+            );
+
+            // Marginal hand folds more often without open special slot & flat ante than with rising ante + open slot
+            let mut marginal = get_test_game(2, 0);
+            marginal.round = Round::Preflop;
+            marginal.bet = 40;
+            marginal.round_pool = 60;
+            marginal.players[0].round_bet = 20;
+            marginal.players[0].total_bet = 20;
+            marginal.players[0].chips = 1000;
+            marginal.players[0].cards = vec![
+                ExpandedCard::get_card("9", "c"),
+                ExpandedCard::get_card("4", "d"),
+            ];
+            marginal.ctx.special_card_limit = 0;
+
+            let mut folds_no_incentive = 0usize;
+            for trial in 0..30u64 {
+                marginal.ctx.rng = rand_chacha::ChaCha12Rng::seed_from_u64(700 + trial);
+                let mut smart = AI::new(AIType::Smart);
+                if matches!(smart.choose_next_action(0, &mut marginal), Action::Fold) {
+                    folds_no_incentive += 1;
+                }
+            }
+
+            marginal.ctx.special_card_limit = 4;
+            marginal.special.rounds_since_ante_up = 4;
+            let mut folds_with_incentive = 0usize;
+            for trial in 0..30u64 {
+                marginal.ctx.rng = rand_chacha::ChaCha12Rng::seed_from_u64(700 + trial);
+                let mut smart = AI::new(AIType::Smart);
+                if matches!(smart.choose_next_action(0, &mut marginal), Action::Fold) {
+                    folds_with_incentive += 1;
+                }
+            }
+            assert!(
+                folds_with_incentive < folds_no_incentive,
+                "Rising ante and open flop special slot should reduce folding ({} vs {})",
+                folds_with_incentive,
+                folds_no_incentive
+            );
+        }
+
+        #[test]
+        fn risky_bot_does_not_hoard_max_special_cards() {
+            let mut game = get_test_game(1, 1);
+            game.round = Round::Flop;
+            game.community = vec![
+                ExpandedCard::get_card("k", "d"),
+                ExpandedCard::get_card("7", "h"),
+                ExpandedCard::get_card("3", "c"),
+            ];
+            let bot_idx = game
+                .players
+                .iter()
+                .position(|p| matches!(p.player_type, PlayerType::Computer(_)))
+                .unwrap();
+            game.ctx.special_card_limit = 4;
+            game.players[bot_idx].cards = vec![
+                ExpandedCard::get_card("a", "s"),
+                ExpandedCard::get_card("9", "c"),
+            ];
+            // Situational / unsupported / draw-mod cards that previously left Risky stuck at 4/4 capacity
+            game.players[bot_idx].special_cards = vec![
+                SpecialCard::HandSwap,
+                SpecialCard::DrawCardCommunity,
+                SpecialCard::ReplaceCardCommunity,
+                SpecialCard::DrawHigherThanLast,
+            ];
+
+            let mut played_or_discarded = 0usize;
+            for trial in 0..20u64 {
+                game.ctx.rng = rand_chacha::ChaCha12Rng::seed_from_u64(900 + trial);
+                let mut risky = AI::new(AIType::Risky);
+                let action = risky.choose_next_action(bot_idx, &mut game);
+                if matches!(action, Action::PlaySpecial { .. } | Action::DiscardSpecial { .. }) {
+                    played_or_discarded += 1;
+                }
+            }
+            assert!(
+                played_or_discarded >= 16,
+                "Risky bot at full capacity should actively play or clear slots instead of hoarding ({}/20)",
+                played_or_discarded
+            );
         }
     }
 
