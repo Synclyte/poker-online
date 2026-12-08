@@ -21,6 +21,8 @@ pub(crate) struct SpecialState {
     pub(crate) vending_stock: HashMap<usize, usize>,
     pub(crate) extra_special_capacity: HashMap<usize, usize>,
     pub(crate) gamble_success_chance: f64,
+    #[cfg(test)]
+    pub(crate) suppress_secret_drops: bool,
 }
 impl Default for SpecialState {
     fn default() -> Self {
@@ -35,6 +37,8 @@ impl Default for SpecialState {
             vending_stock: HashMap::new(),
             extra_special_capacity: HashMap::new(),
             gamble_success_chance: 0.9,
+            #[cfg(test)]
+            suppress_secret_drops: false,
         }
     }
 }
@@ -62,15 +66,6 @@ impl SpecialState {
     pub(crate) fn add_extra_special_capacity(&mut self, player_id: usize, delta: usize) {
         if delta > 0 {
             *self.extra_special_capacity.entry(player_id).or_insert(0) += delta;
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_extra_special_capacity(&mut self, player_id: usize, capacity: usize) {
-        if capacity == 0 {
-            self.extra_special_capacity.remove(&player_id);
-        } else {
-            self.extra_special_capacity.insert(player_id, capacity);
         }
     }
 
@@ -236,6 +231,28 @@ pub(crate) fn on_event(event: GameEvent, game: &mut Game, move_events: &mut Vec<
             game.special.ante_up_drawn_this_hand = false;
             game.special.hand_bets.clear();
             game.special.recycler_uses_this_hand.clear();
+
+            let stipend_payout = chip_stipend_payout(game);
+            if stipend_payout > 0 {
+                let stipend_recipients: Vec<usize> = game
+                    .special
+                    .modifiers
+                    .active
+                    .iter()
+                    .filter_map(|m| match m.effect {
+                        ModifierEffect::ChipStipend { player_id } => Some(player_id),
+                        _ => None,
+                    })
+                    .collect();
+                for player_id in stipend_recipients {
+                    if let Ok(idx) = game.get_player_index(player_id) {
+                        if !game.players[idx].folded && game.players[idx].chips > 0 {
+                            game.grant_chips(idx, stipend_payout, false, move_events);
+                        }
+                    }
+                }
+            }
+
             for m in &mut game.special.modifiers.active {
                 if let ModifierEffect::BetRebate {
                     street_start_bet,
@@ -249,6 +266,27 @@ pub(crate) fn on_event(event: GameEvent, game: &mut Game, move_events: &mut Vec<
                     *hand_credited = 0;
                 }
             }
+
+            let expired = game.special.modifiers.hand_started();
+            for m in &expired {
+                if let ModifierEffect::BetRebate {
+                    player_id,
+                    rebate_rate,
+                    accumulated_bet,
+                    ..
+                } = m.effect
+                {
+                    let base_payout = ((accumulated_bet as f64) * rebate_rate).round() as i32;
+                    if base_payout > 0 {
+                        if let Ok(idx) = game.get_player_index(player_id) {
+                            if !game.players[idx].folded && game.players[idx].chips > 0 {
+                                game.grant_chips(idx, base_payout, false, move_events);
+                            }
+                        }
+                    }
+                }
+            }
+            clear_modifier_effects(expired, game);
 
             dispatch_held_card_events(&event, game, move_events);
         }
@@ -375,25 +413,6 @@ pub(crate) fn on_event(event: GameEvent, game: &mut Game, move_events: &mut Vec<
                 .retain(|m| !matches!(m.effect, ModifierEffect::LossInsurance { .. }));
         }
         GameEvent::HandEnded => {
-            let stipend_payout = chip_stipend_payout(game);
-            if stipend_payout > 0 {
-                let stipend_recipients: Vec<usize> = game
-                    .special
-                    .modifiers
-                    .active
-                    .iter()
-                    .filter_map(|m| match m.effect {
-                        ModifierEffect::ChipStipend { player_id } => Some(player_id),
-                        _ => None,
-                    })
-                    .collect();
-                for player_id in stipend_recipients {
-                    if let Ok(idx) = game.get_player_index(player_id) {
-                        game.grant_chips(idx, stipend_payout, false, move_events);
-                    }
-                }
-            }
-
             dispatch_held_card_events(&event, game, move_events);
 
             if game.special.ante_up_drawn_this_hand {
@@ -419,22 +438,6 @@ pub(crate) fn on_event(event: GameEvent, game: &mut Game, move_events: &mut Vec<
             }
 
             let expired = game.special.modifiers.hand_ended();
-            for m in &expired {
-                if let ModifierEffect::BetRebate {
-                    player_id,
-                    rebate_rate,
-                    accumulated_bet,
-                    ..
-                } = m.effect
-                {
-                    let base_payout = ((accumulated_bet as f64) * rebate_rate).round() as i32;
-                    if base_payout > 0 {
-                        if let Ok(idx) = game.get_player_index(player_id) {
-                            game.grant_chips(idx, base_payout, false, move_events);
-                        }
-                    }
-                }
-            }
             clear_modifier_effects(expired, game);
         }
         GameEvent::GameEnded => {
@@ -621,6 +624,32 @@ impl RoundModifiers {
         expired
     }
 
+    pub(crate) fn hand_started(&mut self) -> Vec<Modifier> {
+        let mut expired = Vec::new();
+
+        self.active.retain_mut(|m| {
+            let retain = match m.expiry {
+                ModifierExpiry::OnHandStart { count } => {
+                    match count {
+                        2.. => {
+                            m.expiry = ModifierExpiry::OnHandStart { count: count - 1 };
+                            true
+                        }
+                        _ => false,
+                    }
+                }
+                _ => true,
+            };
+
+            if !retain {
+                expired.push(m.clone());
+            }
+            retain
+        });
+        self.recompute_vars();
+        expired
+    }
+
     pub(crate) fn hand_ended(&mut self) -> Vec<Modifier> {
         let mut expired = Vec::new();
 
@@ -717,30 +746,18 @@ impl RoundModifiers {
                     StackMode::Effect,
                 ) => true,
                 (
-                    ModifierEffect::LossInsurance {
-                        player_id: first_id, ..
-                    },
-                    ModifierEffect::LossInsurance {
-                        player_id: second_id, ..
-                    },
+                    ModifierEffect::LossInsurance { player_id: first_id, .. },
+                    ModifierEffect::LossInsurance { player_id: second_id, .. },
                     StackMode::Effect,
                 )
                 | (
-                    ModifierEffect::ExtraSlot {
-                        player_id: first_id, ..
-                    },
-                    ModifierEffect::ExtraSlot {
-                        player_id: second_id, ..
-                    },
+                    ModifierEffect::ExtraSlot { player_id: first_id, .. },
+                    ModifierEffect::ExtraSlot { player_id: second_id, .. },
                     StackMode::Effect,
                 )
                 | (
-                    ModifierEffect::ElectromagnetBoost {
-                        player_id: first_id, ..
-                    },
-                    ModifierEffect::ElectromagnetBoost {
-                        player_id: second_id, ..
-                    },
+                    ModifierEffect::ElectromagnetBoost { player_id: first_id, .. },
+                    ModifierEffect::ElectromagnetBoost { player_id: second_id, .. },
                     StackMode::Effect,
                 ) => first_id == second_id,
                 (
@@ -766,14 +783,8 @@ impl RoundModifiers {
             match stack_mode {
                 StackMode::Effect => match (&mut self.active[i].effect, &modifier.effect) {
                     (
-                        ModifierEffect::AnteMultiplier {
-                            multiplier: first_mult,
-                            uses: first_uses,
-                        },
-                        ModifierEffect::AnteMultiplier {
-                            uses: second_uses,
-                            ..
-                        },
+                        ModifierEffect::AnteMultiplier { multiplier: first_mult, uses: first_uses },
+                        ModifierEffect::AnteMultiplier { uses: second_uses, .. },
                     ) => {
                         *first_uses += *second_uses;
                         *first_mult = ante_multiplier_for_uses(*first_uses);
@@ -785,40 +796,24 @@ impl RoundModifiers {
                         *first_mult *= *second_mult;
                     }
                     (
-                        ModifierEffect::LossInsurance {
-                            rebate_rate: first_rate, ..
-                        },
-                        ModifierEffect::LossInsurance {
-                            rebate_rate: second_rate, ..
-                        },
+                        ModifierEffect::LossInsurance { rebate_rate: first_rate, .. },
+                        ModifierEffect::LossInsurance { rebate_rate: second_rate, .. },
                     ) => {
                         *first_rate = 1.0 - (1.0 - *first_rate) * (1.0 - *second_rate);
                     }
                     (
-                        ModifierEffect::ExtraSlot {
-                            extra_slots: first_slots, ..
-                        },
-                        ModifierEffect::ExtraSlot {
-                            extra_slots: second_slots, ..
-                        },
+                        ModifierEffect::ExtraSlot { extra_slots: first_slots, .. },
+                        ModifierEffect::ExtraSlot { extra_slots: second_slots, .. },
                     ) => {
                         *first_slots += *second_slots;
                     }
                     (
-                        ModifierEffect::ElectromagnetBoost {
-                            bonus_percent: first_bonus, ..
-                        },
-                        ModifierEffect::ElectromagnetBoost {
-                            bonus_percent: second_bonus, ..
-                        },
+                        ModifierEffect::ElectromagnetBoost { bonus_percent: first_bonus, .. },
+                        ModifierEffect::ElectromagnetBoost { bonus_percent: second_bonus, .. },
                     )
                     | (
-                        ModifierEffect::DraftLuckBoost {
-                            bonus_percent: first_bonus,
-                        },
-                        ModifierEffect::DraftLuckBoost {
-                            bonus_percent: second_bonus,
-                        },
+                        ModifierEffect::DraftLuckBoost { bonus_percent: first_bonus },
+                        ModifierEffect::DraftLuckBoost { bonus_percent: second_bonus },
                     ) => {
                         *first_bonus += *second_bonus;
                     }
@@ -843,6 +838,12 @@ impl RoundModifiers {
                             ModifierExpiry::OnHandEnd { count: first_count },
                             ModifierExpiry::OnHandEnd { count: second_count },
                         ) => ModifierExpiry::OnHandEnd {
+                            count: first_count + second_count,
+                        },
+                        (
+                            ModifierExpiry::OnHandStart { count: first_count },
+                            ModifierExpiry::OnHandStart { count: second_count },
+                        ) => ModifierExpiry::OnHandStart {
                             count: first_count + second_count,
                         },
                         _ => ModifierExpiry::OnGameEnd,
@@ -970,6 +971,20 @@ pub(crate) enum ModifierEffect {
     DraftLuckBoost { bonus_percent: usize },
 }
 impl ModifierEffect {
+    pub(crate) fn is_public(&self) -> bool {
+        matches!(
+            self,
+            ModifierEffect::RaisesBlocked
+                | ModifierEffect::SpecialsBlocked
+                | ModifierEffect::BlackjackScoring
+                | ModifierEffect::PotMultiplier { .. }
+                | ModifierEffect::AnteMultiplier { .. }
+                | ModifierEffect::DraftLuckBoost { .. }
+                | ModifierEffect::InvalidateHand(_)
+                | ModifierEffect::ForceDraw { .. }
+        )
+    }
+
     pub(crate) fn is_visible(&self, viewer_id: usize) -> bool {
         match self {
             ModifierEffect::RevealCard { target_id, card_index: _, viewer_id: v_id } => {
@@ -989,6 +1004,7 @@ impl ModifierEffect {
 enum ModifierExpiry {
     OnCardDraw { count: usize },
     OnPlayerTurn { count: usize, player_id: usize },
+    OnHandStart { count: usize },
     OnHandEnd { count: usize },
     OnGameEnd,
 }
@@ -1061,6 +1077,8 @@ pub(crate) struct ActiveModifierView {
     pub icon: String,
     pub is_held: bool,
     pub clears_on_hand_end: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_personal: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1247,9 +1265,12 @@ const DEFAULT_HELD: CardDef = CardDef {
 pub(crate) const END_LUCK_MULTIPLIER: f64 = 2.0;
 pub(crate) const LUCK_DAMPING: f64 = 0.15;
 pub(crate) const EARLY_RARITY_PROBABILITIES: [f64; 4] = [0.60, 0.30, 0.09, 0.01];
-pub(crate) const LATE_RARITY_PROBABILITIES: [f64; 4] = [0.30, 0.46, 0.20, 0.04];
+pub(crate) const LATE_RARITY_PROBABILITIES: [f64; 4] = [0.32, 0.47, 0.17, 0.04];
 pub(crate) const ANTE_UP_PITY_MAX_ROUNDS: u32 = 12;
+pub(crate) const ENDLESS_ANTE_UP_PITY_MAX_ROUNDS: u32 = 6;
+pub(crate) const ENDLESS_ANTE_UP_WEIGHT_MULT: f64 = 3.0;
 pub(crate) const HELD_SPECIAL_CHANCE: f64 = 0.40;
+pub(crate) const STANDARD_HELD_SPECIAL_CHANCE: f64 = 0.20;
 pub(crate) const COMEBACK_LUCK_BONUS: f64 = 0.30;
 pub(crate) const WEALTH_ECONOMY_MAX_FACTOR: f64 = 2.0;
 pub(crate) const DRAFT_POT_MULT_MIN: f64 = 0.75;
@@ -1301,11 +1322,6 @@ pub(crate) fn sapling_payout_for_tenths(game: &Game, tenths: u32) -> i32 {
     (game.effective_blind_f64() * (tenths as f64 / 10.0)).round() as i32
 }
 
-#[cfg(test)]
-pub(crate) fn base_sapling_payout(game: &Game) -> i32 {
-    sapling_payout_for_tenths(game, SAPLING_INITIAL_TENTHS)
-}
-
 pub(crate) fn sapling_decrease_per_hand(game: &Game) -> i32 {
     sapling_payout_for_tenths(game, SAPLING_DECAY_TENTHS)
 }
@@ -1333,10 +1349,10 @@ fn sapling_describe_from_tenths(game: &Game, tenths: u32) -> String {
     let decrease = sapling_decrease_per_hand(game);
     let min_chips = min_sapling_payout(game);
     if chips <= min_chips {
-        format!("Grants +{} chips at the end of each hand", chips)
+        format!("Grants +{} chips at the start of each hand", chips)
     } else {
         format!(
-            "Grants +{} chips at the end of each hand. Decreases by {} every hand down to +{}",
+            "Grants +{} chips at the start of each hand. Decreases by {} every hand down to +{}",
             chips, decrease, min_chips
         )
     }
@@ -1445,6 +1461,18 @@ pub(crate) fn can_recycle_card(game: &Game, player_idx: usize, card: SpecialCard
         && !player.folded
         && player_recycles_remaining(game, player_idx) > 0
         && player.special_cards.len() <= game.player_special_card_limit(player_idx)
+}
+
+pub(crate) fn community_draws_blocked(game: &Game) -> bool {
+    game.special.active_modifiers().iter().any(|m| {
+        matches!(
+            m.effect,
+            ModifierEffect::ForceDraw {
+                rule: DrawRule::Nothing,
+                ..
+            }
+        )
+    })
 }
 
 pub(crate) fn player_loser_draft_config(game: &Game, player_id: usize) -> Option<(usize, f64)> {
@@ -1565,14 +1593,19 @@ pub(crate) fn rarity_probabilities(luck: f64) -> [f64; 4] {
     }
 }
 
-fn ante_up_pity_chance(rounds_since_ante_up: u32, active_players: usize) -> f64 {
+pub(crate) fn ante_up_pity_chance(rounds_since_ante_up: u32, active_players: usize, endless_mode: bool) -> f64 {
     if rounds_since_ante_up == 0 {
         return 0.0;
     }
-    if rounds_since_ante_up >= ANTE_UP_PITY_MAX_ROUNDS {
+    let max_rounds = if endless_mode {
+        ENDLESS_ANTE_UP_PITY_MAX_ROUNDS
+    } else {
+        ANTE_UP_PITY_MAX_ROUNDS
+    };
+    if rounds_since_ante_up >= max_rounds {
         return 1.0;
     }
-    let ratio = (rounds_since_ante_up as f64) / (ANTE_UP_PITY_MAX_ROUNDS as f64);
+    let ratio = (rounds_since_ante_up as f64) / (max_rounds as f64);
     let player_scale = ((active_players.max(1) as f64) * 0.5).max(1.0);
     ((ratio * ratio) / player_scale).clamp(0.0, 1.0)
 }
@@ -1586,25 +1619,179 @@ fn rarity_index(rarity: SpecialCardRarity) -> usize {
     }
 }
 
-fn roll_card_from_pool(
-    pool: CardPool,
-    luck: f64,
-    allow_held: bool,
-    held_weight_mult: f64,
-    economy_mult: f64,
-    excluded: &[SpecialCard],
-    rng: &mut impl RngExt,
-) -> Option<SpecialCard> {
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PoolDrawParams {
+    pub(crate) pool: CardPool,
+    pub(crate) luck: f64,
+    pub(crate) base_held_chance: f64,
+    pub(crate) held_weight_mult: f64,
+    pub(crate) economy_mult: f64,
+    pub(crate) ante_up_weight_mult: f64,
+}
+
+pub(crate) fn effective_held_chance(base_held_chance: f64, held_weight_mult: f64) -> f64 {
+    if base_held_chance <= 0.0 {
+        return 0.0;
+    }
+    let held_odds = base_held_chance * held_weight_mult.max(0.0);
+    let denom = held_odds + (1.0 - base_held_chance).max(0.0);
+    if denom > 0.0 {
+        (held_odds / denom).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+pub(crate) fn card_bucket_weight(card: SpecialCard, economy_mult: f64, ante_up_weight_mult: f64) -> f64 {
+    let role_mult = if card.is_consumable() && card.has_role(CardRole::Economy) {
+        economy_mult
+    } else {
+        1.0
+    };
+    let ante_mult = if card == SpecialCard::AnteUp {
+        ante_up_weight_mult
+    } else {
+        1.0
+    };
+    card.base_weight() * role_mult * ante_mult
+}
+
+pub(crate) fn standard_draw_params(game: &Game, player_id: usize, allow_held: bool) -> PoolDrawParams {
+    let luck = game.progress_luck()
+        * game.player_comeback_luck_multiplier(player_id)
+        * player_luck_multiplier(game, player_id);
+    let (base_held_chance, held_weight_mult) = if allow_held {
+        (STANDARD_HELD_SPECIAL_CHANCE, player_held_weight_multiplier(game, player_id))
+    } else {
+        (0.0, 1.0)
+    };
+    let ante_up_weight_mult = if game.endless_mode {
+        ENDLESS_ANTE_UP_WEIGHT_MULT
+    } else {
+        1.0
+    };
+    PoolDrawParams {
+        pool: CardPool::Standard,
+        luck,
+        base_held_chance,
+        held_weight_mult,
+        economy_mult: game.player_economy_role_multiplier(player_id),
+        ante_up_weight_mult,
+    }
+}
+
+pub(crate) fn draft_draw_params(
+    game: &Game,
+    pot_factor: f64,
+    draft_luck_scale: f64,
+    player_id: Option<usize>,
+) -> PoolDrawParams {
+    let pot_t = ((pot_factor - 0.05) / 0.95).clamp(0.0, 1.0);
+    let pot_mult = DRAFT_POT_MULT_MIN + (DRAFT_POT_MULT_MAX - DRAFT_POT_MULT_MIN) * pot_t;
+    let progress = game.progress_luck();
+    let comeback = player_id.map_or(1.0, |pid| game.player_comeback_luck_multiplier(pid));
+    let luck_mult = player_id.map_or(1.0, |pid| player_luck_multiplier(game, pid));
+    let held_weight_mult = player_id.map_or(1.0, |pid| player_held_weight_multiplier(game, pid));
+    let economy_mult = player_id.map_or(1.0, |pid| game.player_economy_role_multiplier(pid));
+    let draft_luck_boost = game.special.draft_luck_multiplier();
+    let draft_luck = progress * pot_mult * comeback * luck_mult * draft_luck_boost * draft_luck_scale;
+    let ante_up_weight_mult = if game.endless_mode {
+        ENDLESS_ANTE_UP_WEIGHT_MULT
+    } else {
+        1.0
+    };
+    PoolDrawParams {
+        pool: CardPool::WinnerDraft,
+        luck: draft_luck,
+        base_held_chance: HELD_SPECIAL_CHANCE,
+        held_weight_mult,
+        economy_mult,
+        ante_up_weight_mult,
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn pool_card_probabilities(params: PoolDrawParams, excluded: &[SpecialCard]) -> Vec<(SpecialCard, f64)> {
+    let allow_held = params.base_held_chance > 0.0;
     let eligible: Vec<SpecialCard> = ALL_SPECIAL_CARDS
         .iter()
         .copied()
-        .filter(|card| card.in_pool(pool) && !excluded.contains(card) && (allow_held || !card.is_held()))
+        .filter(|card| card.in_pool(params.pool) && !excluded.contains(card) && (allow_held || !card.is_held()))
+        .collect();
+    if eligible.is_empty() {
+        return Vec::new();
+    }
+
+    let rarity_probs = rarity_probabilities(params.luck);
+    let mut rarity_choices: Vec<(SpecialCardRarity, f64)> = Vec::new();
+    for rarity in [
+        SpecialCardRarity::Common,
+        SpecialCardRarity::Uncommon,
+        SpecialCardRarity::Rare,
+        SpecialCardRarity::Legendary,
+    ] {
+        if eligible.iter().any(|c| c.rarity() == rarity) {
+            rarity_choices.push((rarity, rarity_probs[rarity_index(rarity)]));
+        }
+    }
+    let total_rarity_weight: f64 = rarity_choices.iter().map(|(_, w)| *w).sum();
+    if total_rarity_weight <= 0.0 {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    for (rarity, r_weight) in rarity_choices {
+        let r_prob = r_weight / total_rarity_weight;
+        let (held_cards, consumable_cards): (Vec<SpecialCard>, Vec<SpecialCard>) = eligible
+            .iter()
+            .copied()
+            .filter(|c| c.rarity() == rarity)
+            .partition(|c| c.is_held());
+
+        let (p_held, p_cons) = if allow_held && !held_cards.is_empty() && !consumable_cards.is_empty() {
+            let ph = effective_held_chance(params.base_held_chance, params.held_weight_mult);
+            (ph, 1.0 - ph)
+        } else if !consumable_cards.is_empty() {
+            (0.0, 1.0)
+        } else {
+            (1.0, 0.0)
+        };
+
+        for (bucket, bucket_prob) in [(held_cards, p_held), (consumable_cards, p_cons)] {
+            if bucket.is_empty() || bucket_prob <= 0.0 {
+                continue;
+            }
+            let weighted: Vec<(SpecialCard, f64)> = bucket
+                .into_iter()
+                .map(|c| (c, card_bucket_weight(c, params.economy_mult, params.ante_up_weight_mult)))
+                .collect();
+            let bucket_sum: f64 = weighted.iter().map(|(_, w)| *w).sum();
+            if bucket_sum > 0.0 {
+                for (card, w) in weighted {
+                    out.push((card, r_prob * bucket_prob * (w / bucket_sum)));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn roll_card_from_pool(
+    params: PoolDrawParams,
+    excluded: &[SpecialCard],
+    rng: &mut impl RngExt,
+) -> Option<SpecialCard> {
+    let allow_held = params.base_held_chance > 0.0;
+    let eligible: Vec<SpecialCard> = ALL_SPECIAL_CARDS
+        .iter()
+        .copied()
+        .filter(|card| card.in_pool(params.pool) && !excluded.contains(card) && (allow_held || !card.is_held()))
         .collect();
     if eligible.is_empty() {
         return None;
     }
 
-    let rarity_probs = rarity_probabilities(luck);
+    let rarity_probs = rarity_probabilities(params.luck);
     let mut rarity_choices: Vec<(SpecialCardRarity, f64)> = Vec::new();
     for rarity in [
         SpecialCardRarity::Common,
@@ -1627,9 +1814,8 @@ fn roll_card_from_pool(
         in_rarity.into_iter().partition(|c| c.is_held());
 
     let bucket = if allow_held && !held_cards.is_empty() && !consumable_cards.is_empty() {
-        let held_odds = HELD_SPECIAL_CHANCE * held_weight_mult.max(0.0);
-        let p_held = held_odds / (held_odds + (1.0 - HELD_SPECIAL_CHANCE));
-        if rng.random_bool(p_held.clamp(0.0, 1.0)) {
+        let p_held = effective_held_chance(params.base_held_chance, params.held_weight_mult);
+        if rng.random_bool(p_held) {
             held_cards
         } else {
             consumable_cards
@@ -1642,14 +1828,7 @@ fn roll_card_from_pool(
 
     let weighted_bucket: Vec<(SpecialCard, f64)> = bucket
         .into_iter()
-        .map(|card| {
-            let role_mult = if card.is_consumable() && card.has_role(CardRole::Economy) {
-                economy_mult
-            } else {
-                1.0
-            };
-            (card, card.base_weight() * role_mult)
-        })
+        .map(|card| (card, card_bucket_weight(card, params.economy_mult, params.ante_up_weight_mult)))
         .collect();
 
     pick_weighted_index(&weighted_bucket, rng).map(|idx| weighted_bucket[idx].0)
@@ -1961,10 +2140,7 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                 roles: &[CardRole::Hand],
                 pools: &[CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
                 on_use: |ctx| {
-                    ctx.game.deal_hole_card(ctx.player_id, ctx.events);
-                    let drawn_index = ctx.game.players[ctx.player_idx].cards.len() - 1;
-                    let all_player_ids = ctx.game.players.iter().map(|p| p.id).collect::<Vec<usize>>();
-                    ctx.game.players[ctx.player_idx].card_visibility[drawn_index] = all_player_ids;
+                    ctx.game.deal_public_hole_card(ctx.player_id, ctx.events);
                     Ok(())
                 },
                 ..DEFAULT_CONSUMABLE
@@ -2011,7 +2187,7 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                 roles: &[CardRole::Board],
                 pools: &[CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
                 on_use: |ctx| {
-                    ctx.game.deal_community_cards(1, ctx.events);
+                    ctx.game.deal_community_cards(1, None, ctx.events);
                     Ok(())
                 },
                 ..DEFAULT_CONSUMABLE
@@ -2051,6 +2227,7 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                         action: MoveAction::RevealCard {
                             target_id,
                             card_index,
+                            public_card: None,
                         },
                         private: true,
                     });
@@ -2062,13 +2239,18 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                 rarity: SpecialCardRarity::Rare,
                 id: "withdraw_bet",
                 name: "Withdraw Bet",
-                base_description: "Fold recovering your bet from the pot",
+                base_description: "Fold, recovering your bet from the pot",
                 roles: &[CardRole::Economy],
                 pools: &[CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
                 on_use: |ctx| {
                     let refund = withdraw_bet(ctx.player_id, ctx.player_idx, ctx.game, ctx.events);
                     ctx.game.players[ctx.player_idx].chips += refund;
                     ctx.game.force_fold_player(ctx.player_idx, ctx.events);
+                    ctx.events.push(MoveEvent {
+                        actor_id: Some(ctx.player_id),
+                        action: MoveAction::PlayerFolded,
+                        private: false,
+                    });
                     Ok(())
                 },
                 ..DEFAULT_CONSUMABLE
@@ -2077,7 +2259,7 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                 rarity: SpecialCardRarity::Rare,
                 id: "ante_up",
                 name: "Ante Up",
-                base_description: "Permanently increases blind and minimum raise cost. Provides a Chip Boost special card on use",
+                base_description: "Permanently increases blind and minimum raise cost and provides a Chip Boost special card on use",
                 roles: &[CardRole::Economy],
                 stack_mode: StackMode::Effect,
                 pools: &[CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
@@ -2222,6 +2404,11 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                             });
                         }
                         ctx.game.force_fold_player(ctx.player_idx, ctx.events);
+                        ctx.events.push(MoveEvent {
+                            actor_id: Some(ctx.player_id),
+                            action: MoveAction::PlayerFolded,
+                            private: false,
+                        });
                     }
                     Ok(())
                 },
@@ -2251,11 +2438,15 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                 rarity: SpecialCardRarity::Rare,
                 id: "blackjack",
                 name: "Blackjack",
-                base_description: "Changes scoring system to Blackjack for the current hand. Provides a Draw Hole Card special card to all players on use",
+                base_description: "Changes scoring system to Blackjack for the current hand. Provides a Draw Hole Card special card to all players on use. Only usable in preflop",
                 roles: &[CardRole::Chaos],
                 stack_mode: StackMode::Duration,
                 pools: &[CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
+                can_use: |game, _| game.round == crate::Round::Preflop,
                 on_use: |ctx| {
+                    if ctx.game.round != crate::Round::Preflop {
+                        return Err(GameError::PreflopOnly);
+                    }
                     // toggles hand eval function to blackjack
                     ctx.game.special.modifiers.combine_or_add_modifiers(
                         Modifier {
@@ -2483,6 +2674,10 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                     Ok(())
                 },
                 on_global_event: Some(|event, game, move_events| {
+                    #[cfg(test)]
+                    if game.special.suppress_secret_drops {
+                        return;
+                    }
                     if let GameEvent::SpecialPlayed { player_id, .. } = event {
                         if game.ctx.rng.random_bool(0.005) {
                             let _ = give_special_card(SpecialCard::Special, 1, true, *player_id, game, move_events);
@@ -2513,6 +2708,10 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                     Ok(())
                 },
                 on_global_event: Some(|event, game, move_events| {
+                    #[cfg(test)]
+                    if game.special.suppress_secret_drops {
+                        return;
+                    }
                     if let GameEvent::SpecialDiscarded { player_id, .. } = event {
                         if game.ctx.rng.random_bool(0.01) {
                             let _ = give_special_card(SpecialCard::Discard, 1, true, *player_id, game, move_events);
@@ -2534,15 +2733,21 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                         return Err(GameError::InvalidTargetPlayer);
                     };
                     let target = &ctx.game.players[t_idx];
-                    let invalidated = ctx.game.special.invalidated_hands();
-                    let target_cards: Vec<ExpandedCard> = [&ctx.game.community[..], &target.cards[..]].concat();
-                    let target_hand = Hand::new(&target_cards, &ctx.game.ctx.hand_fns, invalidated, ctx.game.ctx.hand_size);
-
                     let player = &ctx.game.players[ctx.player_idx];
-                    let player_cards: Vec<ExpandedCard> = [&ctx.game.community[..], &player.cards[..]].concat();
-                    let player_hand = Hand::new(&player_cards, &ctx.game.ctx.hand_fns, invalidated, ctx.game.ctx.hand_size);
+                    let swap_succeeds = if ctx.game.special.blackjack_active() {
+                        evaluate_blackjack_hand(&player.cards) >= evaluate_blackjack_hand(&target.cards)
+                    } else {
+                        let invalidated = ctx.game.special.invalidated_hands();
+                        let target_cards: Vec<ExpandedCard> = [&ctx.game.community[..], &target.cards[..]].concat();
+                        let target_hand = Hand::new(&target_cards, &ctx.game.ctx.hand_fns, invalidated, ctx.game.ctx.hand_size);
 
-                    if player_hand > target_hand {
+                        let player_cards: Vec<ExpandedCard> = [&ctx.game.community[..], &player.cards[..]].concat();
+                        let player_hand = Hand::new(&player_cards, &ctx.game.ctx.hand_fns, invalidated, ctx.game.ctx.hand_size);
+
+                        player_hand >= target_hand
+                    };
+
+                    if swap_succeeds {
                         if ctx.player_idx != t_idx {
                             let (p_ref, t_ref) = if ctx.player_idx < t_idx {
                                 let (left, right) = ctx.game.players.split_at_mut(t_idx);
@@ -2616,7 +2821,7 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                 rarity: SpecialCardRarity::Rare,
                 id: "special_spread",
                 name: "Special Spread",
-                base_description: "Deals 3 special cards to you and 1 to all other players, bypassing the special card limit",
+                base_description: "Deals 3 consumable special cards to you and 1 to all other players, bypassing the special card limit",
                 roles: &[CardRole::Chaos],
                 pools: &[CardPool::WinnerDraft],
                 on_use: |ctx| {
@@ -2628,7 +2833,7 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                         }
                         let p_id = ctx.game.players[p_index].id;
                         let count = if p_id == ctx.player_id { 3 } else { 1 };
-                        let drawn_cards = SpecialCard::draw_special_cards(count, p_id, ctx.game);
+                        let drawn_cards = SpecialCard::draw_consumable_special_cards(count, p_id, ctx.game);
                         ctx.game.deal_drawn_special_cards(p_index, drawn_cards, None, ctx.events);
                     }
                     Ok(())
@@ -2674,15 +2879,25 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                         ExpandedCard::Joker(_) => return Err(GameError::InvalidAction),
                     }
                     if is_self_target {
+                        let p = &ctx.game.players[ctx.player_idx];
+                        let is_public = ctx.game.players.iter().all(|other| p.card_visibility[card_index].contains(&other.id));
+                        let public_card = is_public.then(|| crate::api::convert_to_cardview(&p.cards[card_index]));
                         ctx.events.push(MoveEvent {
                             actor_id: Some(ctx.player_id),
-                            action: MoveAction::ReplaceHole { index: card_index },
+                            action: MoveAction::ReplaceHole {
+                                index: card_index,
+                                public_card,
+                            },
                             private: false,
                         });
                     } else {
+                        let card = crate::api::convert_to_cardview(&ctx.game.community[card_index]);
                         ctx.events.push(MoveEvent {
                             actor_id: None,
-                            action: MoveAction::ReplaceCommunity { index: card_index },
+                            action: MoveAction::ReplaceCommunity {
+                                index: card_index,
+                                card,
+                            },
                             private: false,
                         });
                     }
@@ -2731,9 +2946,15 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                     {
                         card.suit = chosen_suit;
                     }
+                    let p = &ctx.game.players[ctx.player_idx];
+                    let is_public = ctx.game.players.iter().all(|other| p.card_visibility[card_index].contains(&other.id));
+                    let public_card = is_public.then(|| crate::api::convert_to_cardview(&p.cards[card_index]));
                     ctx.events.push(MoveEvent {
                         actor_id: Some(ctx.player_id),
-                        action: MoveAction::ReplaceHole { index: card_index },
+                        action: MoveAction::ReplaceHole {
+                            index: card_index,
+                            public_card,
+                        },
                         private: false,
                     });
                     Ok(())
@@ -2813,7 +3034,7 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                                 street_credited: 0,
                                 hand_credited: 0,
                             },
-                            expiry: ModifierExpiry::OnHandEnd { count: 3 },
+                            expiry: ModifierExpiry::OnHandStart { count: 3 },
                             source: vec![ctx.player_id],
                         },
                         ctx.stack_mode,
@@ -2826,7 +3047,7 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                 rarity: SpecialCardRarity::Uncommon,
                 id: "chip_stipend",
                 name: "Chip Stipend",
-                base_description: "Gain 1x blind size at the end of each hand for 4 hands, scaling with ante",
+                base_description: "Gain 1x blind size at the start of each hand for 4 hands, scaling with ante",
                 roles: &[CardRole::Economy],
                 stack_mode: StackMode::Separate,
                 pools: &[CardPool::Standard, CardPool::WinnerDraft, CardPool::SpecialBurst],
@@ -2836,7 +3057,7 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                             effect: ModifierEffect::ChipStipend {
                                 player_id: ctx.player_id,
                             },
-                            expiry: ModifierExpiry::OnHandEnd { count: 4 },
+                            expiry: ModifierExpiry::OnHandStart { count: 4 },
                             source: vec![ctx.player_id],
                         },
                         ctx.stack_mode,
@@ -2845,13 +3066,13 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                 },
                 describe_in_hand: Some(|game, _, _| {
                     format!(
-                        "Gain +{} chips at the end of each hand for 4 hands, scaling with blind cost",
+                        "Gain +{} chips at the start of each hand for 4 hands, scaling with blind cost",
                         chip_stipend_payout(game)
                     )
                 }),
                 describe_in_draft: Some(|game| {
                     format!(
-                        "Gain +{} chips at the end of each hand for 4 hands, scaling with blind cost",
+                        "Gain +{} chips at the start of each hand for 4 hands, scaling with blind cost",
                         chip_stipend_payout(game)
                     )
                 }),
@@ -2864,12 +3085,8 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                 base_description: "Provides a revealed card to all players and the board, and 3 to you",
                 roles: &[CardRole::Chaos, CardRole::Hand, CardRole::Board],
                 on_use: |ctx| {
-                    let all_player_ids: Vec<usize> = ctx.game.players.iter().map(|p| p.id).collect();
                     for _ in 0..3 {
-                        ctx.game.deal_hole_card(ctx.player_id, ctx.events);
-                        let p_idx = ctx.game.get_player_index(ctx.player_id)?;
-                        let drawn_index = ctx.game.players[p_idx].cards.len() - 1;
-                        ctx.game.players[p_idx].card_visibility[drawn_index] = all_player_ids.clone();
+                        ctx.game.deal_public_hole_card(ctx.player_id, ctx.events);
                     }
 
                     let other_player_ids: Vec<usize> = ctx
@@ -2880,16 +3097,17 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                         .map(|p| p.id)
                         .collect();
                     for target_id in other_player_ids {
-                        ctx.game.deal_hole_card(target_id, ctx.events);
-                        let t_idx = ctx.game.get_player_index(target_id)?;
-                        let drawn_index = ctx.game.players[t_idx].cards.len() - 1;
-                        ctx.game.players[t_idx].card_visibility[drawn_index] = all_player_ids.clone();
+                        ctx.game.deal_public_hole_card(target_id, ctx.events);
                     }
 
-                    ctx.game.deal_community_cards(1, ctx.events);
+                    ctx.game.deal_community_cards(1, None, ctx.events);
                     Ok(())
                 },
                 on_global_event: Some(|event, game, move_events| {
+                    #[cfg(test)]
+                    if game.special.suppress_secret_drops {
+                        return;
+                    }
                     if let GameEvent::CardDrawn { target: DrawTarget::Hole { player_id } } = event {
                         if game.ctx.special_card_limit > 0 && game.ctx.rng.random_bool(0.002) {
                             let _ = give_special_card(SpecialCard::Draw, 1, true, *player_id, game, move_events);
@@ -2927,26 +3145,30 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                 rarity: SpecialCardRarity::Uncommon,
                 id: "chip_sapling",
                 name: "Chip Sapling",
-                base_description: "Grants a decreasing number of chips at the end of each hand",
+                base_description: "Grants a decreasing number of chips at the start of each hand",
                 roles: &[CardRole::Economy],
-                pools: &[CardPool::WinnerDraft],
+                pools: &[CardPool::Standard, CardPool::WinnerDraft],
                 on_event: Some(|event, owner_idx, _copy_count, game, move_events| {
-                    if let GameEvent::HandEnded = event {
-                        sync_player_sapling_payouts(game, owner_idx);
-                        let player_id = game.players[owner_idx].id;
-                        let base_payout: i32 = game
-                            .special
-                            .sapling_tenths(player_id)
-                            .iter()
-                            .map(|&tenths| sapling_payout_for_tenths(game, tenths))
-                            .sum();
-                        game.grant_chips(owner_idx, base_payout, false, move_events);
-                        if let Some(tenths_list) = game.special.sapling_multipliers_tenths.get_mut(&player_id) {
-                            for tenths in tenths_list {
-                                *tenths = tenths
-                                    .saturating_sub(SAPLING_DECAY_TENTHS)
-                                    .max(SAPLING_MIN_TENTHS);
-                            }
+                    if !matches!(event, GameEvent::HandStarted)
+                        || game.players[owner_idx].folded
+                        || game.players[owner_idx].chips == 0
+                    {
+                        return;
+                    }
+                    sync_player_sapling_payouts(game, owner_idx);
+                    let player_id = game.players[owner_idx].id;
+                    let base_payout: i32 = game
+                        .special
+                        .sapling_tenths(player_id)
+                        .iter()
+                        .map(|&tenths| sapling_payout_for_tenths(game, tenths))
+                        .sum();
+                    game.grant_chips(owner_idx, base_payout, false, move_events);
+                    if let Some(tenths_list) = game.special.sapling_multipliers_tenths.get_mut(&player_id) {
+                        for tenths in tenths_list {
+                            *tenths = tenths
+                                .saturating_sub(SAPLING_DECAY_TENTHS)
+                                .max(SAPLING_MIN_TENTHS);
                         }
                     }
                 }),
@@ -3007,10 +3229,10 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                     let decrease = total_chips.saturating_sub(next_total_chips);
                     let min_chips = min_sapling_payout(game).saturating_mul(copy_count as i32);
                     let description = if decrease <= 0 || total_chips <= min_chips {
-                        format!("Grants +{} chips at the end of each hand (minimum)", total_chips)
+                        format!("Grants +{} chips at the start of each hand (minimum)", total_chips)
                     } else {
                         format!(
-                            "Grants +{} chips at the end of each hand. Decreases by {} every hand down to +{}",
+                            "Grants +{} chips at the start of each hand. Decreases by {} every hand down to +{}",
                             total_chips, decrease, min_chips
                         )
                     };
@@ -3022,6 +3244,7 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                         icon: "chip_sapling".to_string(),
                         is_held: true,
                         clears_on_hand_end: false,
+                        is_personal: true,
                     })
                 }),
                 ..DEFAULT_HELD
@@ -3032,7 +3255,7 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                 name: "Income Boost",
                 base_description: "Increases all chip gain",
                 roles: &[CardRole::Economy],
-                pools: &[CardPool::WinnerDraft],
+                pools: &[CardPool::Standard, CardPool::WinnerDraft],
                 passive: PassiveBonuses {
                     income_boost_percent: INCOME_BOOST_PERCENT_PER_COPY,
                     ..PassiveBonuses::DEFAULT
@@ -3047,6 +3270,7 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                         icon: "income_boost".to_string(),
                         is_held: true,
                         clears_on_hand_end: false,
+                        is_personal: true,
                     })
                 }),
                 ..DEFAULT_HELD
@@ -3057,10 +3281,10 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                 name: "Cowboy Hat",
                 base_description: "Grants chips when you reach showdown",
                 roles: &[CardRole::Economy],
-                pools: &[CardPool::WinnerDraft],
+                pools: &[CardPool::Standard, CardPool::WinnerDraft],
                 on_event: Some(|event, owner_idx, copy_count, game, move_events| {
                     if let GameEvent::ShowdownResolved { reached_showdown: true, .. } = event {
-                        if !game.players[owner_idx].folded {
+                        if !game.players[owner_idx].folded && game.players[owner_idx].chips > 0 {
                             let single_hat_payout = cowboy_hat_payout(game);
                             if single_hat_payout > 0 {
                                 let base_payout = single_hat_payout.saturating_mul(copy_count as i32);
@@ -3091,6 +3315,7 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                         icon: "cowboy_hat".to_string(),
                         is_held: true,
                         clears_on_hand_end: false,
+                        is_personal: true,
                     })
                 }),
                 ..DEFAULT_HELD
@@ -3101,7 +3326,7 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                 name: "Photocopier",
                 base_description: "At the start of each hand, attempts to copy a random owned consumable special card. Success rate decreases with rarity",
                 roles: &[CardRole::Chaos],
-                pools: &[CardPool::WinnerDraft],
+                pools: &[CardPool::Standard, CardPool::WinnerDraft],
                 on_event: Some(|event, owner_idx, _copy_count, game, move_events| {
                     if !matches!(event, GameEvent::HandStarted) || game.players[owner_idx].folded {
                         return;
@@ -3158,7 +3383,7 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                 name: "5 Leaf Clover",
                 base_description: "Lucky",
                 roles: &[CardRole::Economy, CardRole::Chaos],
-                pools: &[CardPool::WinnerDraft],
+                pools: &[CardPool::Standard, CardPool::WinnerDraft],
                 passive: PassiveBonuses {
                     luck_percent: CLOVER_LUCK_PERCENT_PER_COPY,
                     ..PassiveBonuses::DEFAULT
@@ -3173,6 +3398,7 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                         icon: "five_leaf_clover".to_string(),
                         is_held: true,
                         clears_on_hand_end: false,
+                        is_personal: true,
                     })
                 }),
                 ..DEFAULT_HELD
@@ -3183,7 +3409,7 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                 name: "Overdrafter",
                 base_description: "Increases your draft size by 2 cards",
                 roles: &[CardRole::Economy, CardRole::Chaos],
-                pools: &[CardPool::WinnerDraft],
+                pools: &[CardPool::Standard, CardPool::WinnerDraft],
                 passive: PassiveBonuses {
                     extra_draft_options: OVERDRAFTER_EXTRA_OPTIONS_PER_COPY,
                     ..PassiveBonuses::DEFAULT
@@ -3198,6 +3424,7 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                         icon: "overdrafter".to_string(),
                         is_held: true,
                         clears_on_hand_end: false,
+                        is_personal: true,
                     })
                 }),
                 ..DEFAULT_HELD
@@ -3208,7 +3435,7 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                 name: "Permanent Magnet",
                 base_description: "Greatly increases your chance to find held special cards",
                 roles: &[CardRole::Chaos],
-                pools: &[CardPool::WinnerDraft],
+                pools: &[CardPool::Standard, CardPool::WinnerDraft],
                 passive: PassiveBonuses {
                     held_weight_percent: PERMANENT_MAGNET_PERCENT_PER_COPY,
                     ..PassiveBonuses::DEFAULT
@@ -3223,6 +3450,7 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                         icon: "permanent_magnet".to_string(),
                         is_held: true,
                         clears_on_hand_end: false,
+                        is_personal: true,
                     })
                 }),
                 ..DEFAULT_HELD
@@ -3233,7 +3461,7 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                 name: "Special Refunder",
                 base_description: "15% chance to return a used special card",
                 roles: &[CardRole::Chaos],
-                pools: &[CardPool::WinnerDraft],
+                pools: &[CardPool::Standard, CardPool::WinnerDraft],
                 on_event: Some(|event, owner_idx, copy_count, game, move_events| {
                     if let GameEvent::SpecialPlayed { player_id, card } = event {
                         if game.players[owner_idx].id == *player_id && card.is_consumable() {
@@ -3254,6 +3482,7 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                         icon: "special_refunder".to_string(),
                         is_held: true,
                         clears_on_hand_end: false,
+                        is_personal: true,
                     })
                 }),
                 ..DEFAULT_HELD
@@ -3264,7 +3493,7 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                 name: "Electromagnet",
                 base_description: "Magnetises when discarding a special card, granting +30% luck until the end of the next round",
                 roles: &[CardRole::Chaos],
-                pools: &[CardPool::WinnerDraft],
+                pools: &[CardPool::Standard, CardPool::WinnerDraft],
                 passive: PassiveBonuses {
                     luck_percent: ELECTROMAGNET_PASSIVE_LUCK_PERCENT,
                     ..PassiveBonuses::DEFAULT
@@ -3318,6 +3547,7 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                         icon: icon.to_string(),
                         is_held: true,
                         clears_on_hand_end: false,
+                        is_personal: true,
                     })
                 }),
                 ..DEFAULT_HELD
@@ -3328,7 +3558,7 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                 name: "Recycler",
                 base_description: "Allows you to recycle a consumable special card into another of equal rarity once per hand by discarding (+1 recycle per copy)",
                 roles: &[CardRole::Chaos],
-                pools: &[CardPool::WinnerDraft],
+                pools: &[CardPool::Standard, CardPool::WinnerDraft],
                 passive: PassiveBonuses {
                     recycles_per_hand: 1,
                     ..PassiveBonuses::DEFAULT
@@ -3403,7 +3633,7 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                 name: "Scavenger Arm",
                 base_description: "Provides access to an inferior special card draft when losing a showdown",
                 roles: &[CardRole::Economy, CardRole::Chaos],
-                pools: &[CardPool::WinnerDraft],
+                pools: &[CardPool::Standard, CardPool::WinnerDraft],
                 passive: PassiveBonuses {
                     loser_draft: Some(LoserDraftBonus {
                         base_options: 2,
@@ -3428,6 +3658,7 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                         icon: "scavenger_arm".to_string(),
                         is_held: true,
                         clears_on_hand_end: false,
+                        is_personal: true,
                     })
                 }),
                 ..DEFAULT_HELD
@@ -3436,9 +3667,9 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                 rarity: SpecialCardRarity::Legendary,
                 id: "vending_machine",
                 name: "Vending Machine",
-                base_description: "Pay 0.5x blind cost to draw a random special card from stock. Stock increases by 1 per hand",
+                base_description: "Pay 0.5x blind cost to draw a random consumable special card from stock. Stock increases by 1 per hand",
                 roles: &[CardRole::Economy, CardRole::Chaos],
-                pools: &[CardPool::WinnerDraft],
+                pools: &[CardPool::Standard, CardPool::WinnerDraft],
                 usable_held: true,
                 play_animation: PlayAnimation::Click,
                 can_use: can_use_vending_machine,
@@ -3468,7 +3699,7 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                             private: false,
                         });
                     }
-                    let drawn = SpecialCard::draw_special_cards(1, ctx.player_id, ctx.game);
+                    let drawn = SpecialCard::draw_consumable_special_cards(1, ctx.player_id, ctx.game);
                     ctx.game.deal_drawn_special_cards(ctx.player_idx, drawn, Some(ctx.self_idx), ctx.events);
                     Ok(())
                 },
@@ -3496,13 +3727,13 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                     let cost = vending_machine_cost(game);
                     let stock = game.special.vending_stock(game.players[player_idx].id);
                     format!(
-                        "Pay {} chips to draw a random special card from stock. Stock increases by 1 per hand ({} stock)",
+                        "Pay {} chips to draw a random consumable special card from stock. Stock increases by 1 per hand ({} stock)",
                         cost, stock
                     )
                 }),
                 describe_in_draft: Some(|game| {
                     format!(
-                        "Pay {} chips to draw a random special card from stock. Stock increases by 1 per hand",
+                        "Pay {} chips to draw a random consumable special card from stock. Stock increases by 1 per hand",
                         vending_machine_cost(game)
                     )
                 }),
@@ -3524,11 +3755,13 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                         let target_id = p.id;
                         for (card_index, vis) in p.card_visibility.iter_mut().enumerate() {
                             *vis = all_player_ids.clone();
+                            let public_card = Some(crate::api::convert_to_cardview(&p.cards[card_index]));
                             ctx.events.push(MoveEvent {
                                 actor_id: Some(ctx.player_id),
                                 action: MoveAction::RevealCard {
                                     target_id,
                                     card_index,
+                                    public_card,
                                 },
                                 private: false,
                             });
@@ -3553,6 +3786,13 @@ const fn build_card_def(card: SpecialCard) -> CardDef {
                     }
                     let bonus = draft_star_pot_bonus(ctx.game);
                     ctx.game.add_pot_bonus(bonus);
+                    if bonus > 0 {
+                        ctx.events.push(MoveEvent {
+                            actor_id: Some(ctx.player_id),
+                            action: MoveAction::AddPot { amount: bonus },
+                            private: false,
+                        });
+                    }
                     ctx.game.special.modifiers.combine_or_add_modifiers(
                         Modifier {
                             effect: ModifierEffect::DraftLuckBoost { bonus_percent: DRAFT_STAR_LUCK_BONUS_PERCENT },
@@ -3794,27 +4034,24 @@ impl SpecialCard {
     }
 
     pub(crate) fn draw_special_cards(count: usize, player_id: usize, game: &mut Game) -> Vec<SpecialCard> {
-        let luck = game.progress_luck()
-            * game.player_comeback_luck_multiplier(player_id)
-            * player_luck_multiplier(game, player_id);
-        let economy_mult = game.player_economy_role_multiplier(player_id);
+        Self::draw_standard_special_cards(count, player_id, true, game)
+    }
+
+    pub(crate) fn draw_consumable_special_cards(count: usize, player_id: usize, game: &mut Game) -> Vec<SpecialCard> {
+        Self::draw_standard_special_cards(count, player_id, false, game)
+    }
+
+    fn draw_standard_special_cards(count: usize, player_id: usize, allow_held: bool, game: &mut Game) -> Vec<SpecialCard> {
+        let params = standard_draw_params(game, player_id, allow_held);
         let active_players = game.players.iter().filter(|p| !p.folded).count().max(1);
 
         let mut cards_drawn: Vec<SpecialCard> = Vec::with_capacity(count);
         for _ in 0..count {
-            let pity_chance = ante_up_pity_chance(game.special.rounds_since_ante_up, active_players);
+            let pity_chance = ante_up_pity_chance(game.special.rounds_since_ante_up, active_players, game.endless_mode);
             let drawn_card = if pity_chance >= 1.0 || (pity_chance > 0.0 && game.ctx.rng.random_bool(pity_chance)) {
                 Some(SpecialCard::AnteUp)
             } else {
-                roll_card_from_pool(
-                    CardPool::Standard,
-                    luck,
-                    false,
-                    1.0,
-                    economy_mult,
-                    &[],
-                    &mut game.ctx.rng,
-                )
+                roll_card_from_pool(params, &[], &mut game.ctx.rng)
             };
 
             if let Some(drawn_card) = drawn_card {
@@ -3838,15 +4075,7 @@ impl SpecialCard {
     }
 
     pub(crate) fn draw_draft_options(count: usize, pot_factor: f64, draft_luck_scale: f64, player_id: Option<usize>, game: &mut Game) -> Vec<SpecialCard> {
-        let pot_t = ((pot_factor - 0.05) / 0.95).clamp(0.0, 1.0);
-        let pot_mult = DRAFT_POT_MULT_MIN + (DRAFT_POT_MULT_MAX - DRAFT_POT_MULT_MIN) * pot_t;
-        let progress = game.progress_luck();
-        let comeback = player_id.map_or(1.0, |pid| game.player_comeback_luck_multiplier(pid));
-        let luck_mult = player_id.map_or(1.0, |pid| player_luck_multiplier(game, pid));
-        let held_weight_mult = player_id.map_or(1.0, |pid| player_held_weight_multiplier(game, pid));
-        let economy_mult = player_id.map_or(1.0, |pid| game.player_economy_role_multiplier(pid));
-        let draft_luck_boost = game.special.draft_luck_multiplier();
-        let draft_luck = progress * pot_mult * comeback * luck_mult * draft_luck_boost * draft_luck_scale;
+        let params = draft_draw_params(game, pot_factor, draft_luck_scale, player_id);
 
         let total_available = ALL_SPECIAL_CARDS
             .iter()
@@ -3856,15 +4085,7 @@ impl SpecialCard {
         let mut chosen = Vec::with_capacity(target_count);
 
         for _ in 0..target_count {
-            let Some(card) = roll_card_from_pool(
-                CardPool::WinnerDraft,
-                draft_luck,
-                true,
-                held_weight_mult,
-                economy_mult,
-                &chosen,
-                &mut game.ctx.rng,
-            ) else {
+            let Some(card) = roll_card_from_pool(params, &chosen, &mut game.ctx.rng) else {
                 break;
             };
             chosen.push(card);
@@ -3949,6 +4170,9 @@ fn format_modifier_duration(expiry: ModifierExpiry) -> String {
             count,
             if count != 1 { "s" } else { "" }
         ),
+        ModifierExpiry::OnHandStart { count } => {
+            format!("Duration: {} Hand{}", count, if count != 1 { "s" } else { "" })
+        }
         ModifierExpiry::OnHandEnd { count } => {
             format!("Duration: {} Hand{}", count, if count != 1 { "s" } else { "" })
         }
@@ -3957,7 +4181,265 @@ fn format_modifier_duration(expiry: ModifierExpiry) -> String {
 
 fn modifier_clears_on_hand_end(expiry: ModifierExpiry) -> bool {
     matches!(expiry, ModifierExpiry::OnHandEnd { count } if count <= 1)
+        || matches!(expiry, ModifierExpiry::OnHandStart { count } if count <= 1)
         || matches!(expiry, ModifierExpiry::OnPlayerTurn { .. })
+}
+
+fn build_modifier_view(
+    game: &Game,
+    viewer_id: Option<usize>,
+    total_pot: i32,
+    m: &Modifier,
+    type_counts: &mut HashMap<String, usize>,
+) -> Option<ActiveModifierView> {
+    let allowed = match viewer_id {
+        Some(vid) => m.effect.is_visible(vid),
+        None => m.effect.is_public(),
+    };
+    if !allowed {
+        return None;
+    }
+
+    let (name, description, type_key, icon) = match m.effect {
+        ModifierEffect::RaisesBlocked => (
+            "Raise Block".to_string(),
+            "Raises are prevented".to_string(),
+            "raises_blocked".to_string(),
+            "raise_block".to_string(),
+        ),
+        ModifierEffect::SpecialsBlocked => (
+            "Special Block".to_string(),
+            "Special cards cannot be played".to_string(),
+            "specials_blocked".to_string(),
+            "special_block".to_string(),
+        ),
+        ModifierEffect::BlackjackScoring => (
+            "Blackjack Scoring".to_string(),
+            "Closest hand sum to 21 wins".to_string(),
+            "blackjack_scoring".to_string(),
+            "blackjack".to_string(),
+        ),
+        ModifierEffect::PotMultiplier { multiplier } => {
+            let val = format_multiplier(multiplier);
+            let multiplied_pot = ((total_pot as f64) * multiplier).round() as i32;
+            (
+                format!("Pot Multiplier ({}x)", val),
+                format!(
+                    "Multiplies all pot gains by {}x, making the pot contain {} effective chips",
+                    val, multiplied_pot
+                ),
+                "pot_multiplier".to_string(),
+                "pot_mult".to_string(),
+            )
+        }
+        ModifierEffect::AnteMultiplier { multiplier, .. } => {
+            let val = format_multiplier(multiplier);
+            (
+                format!("Ante Multiplier ({}x)", val),
+                format!("Multiplies minimum bets and blinds by {}x.", val),
+                "ante_multiplier".to_string(),
+                "ante_up".to_string(),
+            )
+        }
+        ModifierEffect::RevealCard {
+            target_id,
+            card_index,
+            viewer_id: revealer_id,
+        } => {
+            let vid = viewer_id?;
+            let revealed_card = game
+                .players
+                .iter()
+                .find(|p| p.id == target_id)
+                .and_then(|p| p.cards.get(card_index));
+            let card_name = format_expanded_card_name(revealed_card);
+            let description = if revealer_id == vid {
+                format!("Revealed [[player:{}]]'s {}", target_id, card_name)
+            } else if target_id == vid {
+                format!("Your {} was revealed by [[player:{}]]", card_name, revealer_id)
+            } else {
+                format!(
+                    "[[player:{}]]'s {} was revealed by [[player:{}]]",
+                    target_id, card_name, revealer_id
+                )
+            };
+            (
+                "Reveal Card".to_string(),
+                description,
+                format!("reveal_card-{}-{}-{}", target_id, card_index, revealer_id),
+                "reveal_card".to_string(),
+            )
+        }
+        ModifierEffect::LossInsurance { rebate_rate, .. } => {
+            let pct = (rebate_rate * 100.0).round() as i32;
+            (
+                format!("Loss Insurance ({}%)", pct),
+                format!("Refunds {}% of lost chips on fold or showdown loss", pct),
+                "loss_insurance".to_string(),
+                "loss_insurance".to_string(),
+            )
+        }
+        ModifierEffect::BetRebate {
+            rebate_rate,
+            accumulated_bet,
+            ..
+        } => {
+            let pct = (rebate_rate * 100.0).round() as i32;
+            (
+                format!("Bet Rebate ({}%)", pct),
+                format!(
+                    "Refunds {}% of called chips bet while active at hand start on expiry ({} chips total)",
+                    pct, accumulated_bet
+                ),
+                "bet_rebate".to_string(),
+                "bet_rebate".to_string(),
+            )
+        }
+        ModifierEffect::ChipStipend { .. } => {
+            let chips = chip_stipend_payout(game);
+            (
+                format!("Chip Stipend (+{} chips)", chips),
+                format!("Grants {} chips at the start of each hand", chips),
+                "chip_stipend".to_string(),
+                "chip_stipend".to_string(),
+            )
+        }
+        ModifierEffect::ExtraSlot { extra_slots, .. } => (
+            format!("Extra Slot (+{})", extra_slots),
+            format!("Increases your special card capacity by {}", extra_slots),
+            "extra_slot".to_string(),
+            "extra_slot".to_string(),
+        ),
+        ModifierEffect::DraftLuckBoost { bonus_percent } => (
+            format!("Draft Star (+{}%)", bonus_percent),
+            format!("Increases draft luck by {}% for this hand", bonus_percent),
+            "draft_luck_boost".to_string(),
+            "draft_star".to_string(),
+        ),
+        ModifierEffect::InvalidateHand(hand) => {
+            let hand_name = hand.to_string();
+            let plural = if hand_name.ends_with("Flush") {
+                format!("{}es", hand_name)
+            } else if hand_name == "Nothing" {
+                "Nothing".to_string()
+            } else {
+                format!("{}s", hand_name)
+            };
+            let key = hand_type_key(hand);
+            (
+                format!("{} Disabled", plural),
+                format!("{} are disabled and cannot score", plural),
+                format!("invalidate_hand-{}", key),
+                format!("invalidate_{}", key),
+            )
+        }
+        ModifierEffect::ForceDraw { rule, .. } => {
+            let (name, description, key, icon) = match rule {
+                DrawRule::Heart => (
+                    "Draw Heart",
+                    "Forces the next card draw to be a Heart",
+                    "draw_heart",
+                    "draw_heart",
+                ),
+                DrawRule::Spade => (
+                    "Draw Spade",
+                    "Forces the next card draw to be a Spade",
+                    "draw_spade",
+                    "draw_spade",
+                ),
+                DrawRule::Diamond => (
+                    "Draw Diamond",
+                    "Forces the next card draw to be a Diamond",
+                    "draw_diamond",
+                    "draw_diamond",
+                ),
+                DrawRule::Club => (
+                    "Draw Club",
+                    "Forces the next card draw to be a Club",
+                    "draw_club",
+                    "draw_club",
+                ),
+                DrawRule::Face => (
+                    "Draw Face Card",
+                    "Forces the next card draw to be a face card",
+                    "draw_face",
+                    "draw_face",
+                ),
+                DrawRule::High => (
+                    "Draw High Card",
+                    "Forces the next card draw to have a rank of 10 or higher",
+                    "draw_high",
+                    "draw_high",
+                ),
+                DrawRule::Low => (
+                    "Draw Low Card",
+                    "Forces the next card draw to have a rank of 5 or lower",
+                    "draw_low",
+                    "draw_low",
+                ),
+                DrawRule::HigherThanLast => (
+                    "Draw Higher",
+                    "Forces the next card draw to have a rank equal to or higher than the previous draw",
+                    "draw_higher_than_last",
+                    "draw_higher_than_last",
+                ),
+                DrawRule::LowerThanLast => (
+                    "Draw Lower",
+                    "Forces the next card draw to have a rank equal to or lower than the previous draw",
+                    "draw_lower_than_last",
+                    "draw_lower_than_last",
+                ),
+                DrawRule::SameSuitAsLast => (
+                    "Draw Same Suit",
+                    "Forces the next card draw to have the same suit as the previous draw",
+                    "draw_same_suit_as_last",
+                    "draw_same_suit_as_last",
+                ),
+                DrawRule::Nothing => (
+                    "Draw Blank",
+                    "Forces the next card draw to be a blank card",
+                    "draw_nothing",
+                    "discard",
+                ),
+            };
+
+            (
+                name.to_string(),
+                description.to_string(),
+                key.to_string(),
+                icon.to_string(),
+            )
+        }
+        ModifierEffect::ElectromagnetBoost { .. } => return None,
+    };
+
+    let instance_index = *type_counts.entry(type_key.clone()).or_insert(0);
+    *type_counts.entry(type_key.clone()).or_insert(0) += 1;
+
+    Some(ActiveModifierView {
+        id: format!("modifier-{}-{}", type_key, instance_index),
+        name,
+        description,
+        duration: format_modifier_duration(m.expiry),
+        icon,
+        is_held: false,
+        clears_on_hand_end: modifier_clears_on_hand_end(m.expiry),
+        is_personal: !m.effect.is_public(),
+    })
+}
+
+pub(crate) fn public_modifier_views(game: &Game) -> Vec<ActiveModifierView> {
+    let total_pot = game.pots.iter().map(|p| p.amount).sum::<i32>() + game.round_pool;
+    let mut views = Vec::new();
+    let mut type_counts: HashMap<String, usize> = HashMap::new();
+
+    for m in game.special.active_modifiers() {
+        if let Some(view) = build_modifier_view(game, None, total_pot, m, &mut type_counts) {
+            views.push(view);
+        }
+    }
+
+    views
 }
 
 pub(crate) fn visible_modifier_views(
@@ -3969,234 +4451,9 @@ pub(crate) fn visible_modifier_views(
     let mut type_counts: HashMap<String, usize> = HashMap::new();
 
     for m in game.special.active_modifiers() {
-        if !m.effect.is_visible(viewer_id) {
-            continue;
+        if let Some(view) = build_modifier_view(game, Some(viewer_id), total_pot, m, &mut type_counts) {
+            views.push(view);
         }
-
-        let (name, description, type_key, icon) = match m.effect {
-            ModifierEffect::RaisesBlocked => (
-                "Raise Block".to_string(),
-                "Raises are prevented".to_string(),
-                "raises_blocked".to_string(),
-                "raise_block".to_string(),
-            ),
-            ModifierEffect::SpecialsBlocked => (
-                "Special Block".to_string(),
-                "Special cards cannot be played".to_string(),
-                "specials_blocked".to_string(),
-                "special_block".to_string(),
-            ),
-            ModifierEffect::BlackjackScoring => (
-                "Blackjack Scoring".to_string(),
-                "Closest hand sum to 21 wins".to_string(),
-                "blackjack_scoring".to_string(),
-                "blackjack".to_string(),
-            ),
-            ModifierEffect::PotMultiplier { multiplier } => {
-                let val = format_multiplier(multiplier);
-                let multiplied_pot = ((total_pot as f64) * multiplier).round() as i32;
-                (
-                    format!("Pot Multiplier ({}x)", val),
-                    format!(
-                        "Multiplies all pot gains by {}x, making the pot contain {} effective chips",
-                        val, multiplied_pot
-                    ),
-                    "pot_multiplier".to_string(),
-                    "pot_mult".to_string(),
-                )
-            }
-            ModifierEffect::AnteMultiplier { multiplier, .. } => {
-                let val = format_multiplier(multiplier);
-                (
-                    format!("Ante Multiplier ({}x)", val),
-                    format!("Multiplies minimum bets and blinds by {}x.", val),
-                    "ante_multiplier".to_string(),
-                    "ante_up".to_string(),
-                )
-            }
-            ModifierEffect::RevealCard {
-                target_id,
-                card_index,
-                viewer_id: revealer_id,
-            } => {
-                let revealed_card = game
-                    .players
-                    .iter()
-                    .find(|p| p.id == target_id)
-                    .and_then(|p| p.cards.get(card_index));
-                let card_name = format_expanded_card_name(revealed_card);
-                let description = if revealer_id == viewer_id {
-                    format!("Revealed [[player:{}]]'s {}", target_id, card_name)
-                } else if target_id == viewer_id {
-                    format!("Your {} was revealed by [[player:{}]]", card_name, revealer_id)
-                } else {
-                    format!(
-                        "[[player:{}]]'s {} was revealed by [[player:{}]]",
-                        target_id, card_name, revealer_id
-                    )
-                };
-                (
-                    "Reveal Card".to_string(),
-                    description,
-                    format!("reveal_card-{}-{}-{}", target_id, card_index, revealer_id),
-                    "reveal_card".to_string(),
-                )
-            }
-            ModifierEffect::LossInsurance { rebate_rate, .. } => {
-                let pct = (rebate_rate * 100.0).round() as i32;
-                (
-                    format!("Loss Insurance ({}%)", pct),
-                    format!("Refunds {}% of lost chips on fold or showdown loss", pct),
-                    "loss_insurance".to_string(),
-                    "loss_insurance".to_string(),
-                )
-            }
-            ModifierEffect::BetRebate {
-                rebate_rate,
-                accumulated_bet,
-                ..
-            } => {
-                let pct = (rebate_rate * 100.0).round() as i32;
-                (
-                    format!("Bet Rebate ({}%)", pct),
-                    format!(
-                        "Refunds {}% of called chips bet while active on expiry ({} chips total)",
-                        pct, accumulated_bet
-                    ),
-                    "bet_rebate".to_string(),
-                    "bet_rebate".to_string(),
-                )
-            }
-            ModifierEffect::ChipStipend { .. } => {
-                let chips = chip_stipend_payout(game);
-                (
-                    format!("Chip Stipend (+{} chips)", chips),
-                    format!("Grants {} chips at the end of each hand", chips),
-                    "chip_stipend".to_string(),
-                    "chip_stipend".to_string(),
-                )
-            }
-            ModifierEffect::ExtraSlot { extra_slots, .. } => (
-                format!("Extra Slot (+{})", extra_slots),
-                format!("Increases your special card capacity by {}", extra_slots),
-                "extra_slot".to_string(),
-                "extra_slot".to_string(),
-            ),
-            ModifierEffect::DraftLuckBoost { bonus_percent } => (
-                format!("Draft Star (+{}%)", bonus_percent),
-                format!("Increases draft luck by {}% for this hand", bonus_percent),
-                "draft_luck_boost".to_string(),
-                "draft_star".to_string(),
-            ),
-            ModifierEffect::InvalidateHand(hand) => {
-                let hand_name = hand.to_string();
-                let plural = if hand_name.ends_with("Flush") {
-                    format!("{}es", hand_name)
-                } else if hand_name == "Nothing" {
-                    "Nothing".to_string()
-                } else {
-                    format!("{}s", hand_name)
-                };
-                let key = hand_type_key(hand);
-                (
-                    format!("{} Disabled", plural),
-                    format!("{} are disabled and cannot score", plural),
-                    format!("invalidate_hand-{}", key),
-                    format!("invalidate_{}", key),
-                )
-            }
-            ModifierEffect::ForceDraw { rule, .. } => {
-                let (name, description, key, icon) = match rule {
-                    DrawRule::Heart => (
-                        "Draw Heart",
-                        "Forces the next card draw to be a Heart",
-                        "draw_heart",
-                        "draw_heart",
-                    ),
-                    DrawRule::Spade => (
-                        "Draw Spade",
-                        "Forces the next card draw to be a Spade",
-                        "draw_spade",
-                        "draw_spade",
-                    ),
-                    DrawRule::Diamond => (
-                        "Draw Diamond",
-                        "Forces the next card draw to be a Diamond",
-                        "draw_diamond",
-                        "draw_diamond",
-                    ),
-                    DrawRule::Club => (
-                        "Draw Club",
-                        "Forces the next card draw to be a Club",
-                        "draw_club",
-                        "draw_club",
-                    ),
-                    DrawRule::Face => (
-                        "Draw Face Card",
-                        "Forces the next card draw to be a face card",
-                        "draw_face",
-                        "draw_face",
-                    ),
-                    DrawRule::High => (
-                        "Draw High Card",
-                        "Forces the next card draw to have a rank of 10 or higher",
-                        "draw_high",
-                        "draw_high",
-                    ),
-                    DrawRule::Low => (
-                        "Draw Low Card",
-                        "Forces the next card draw to have a rank of 5 or lower",
-                        "draw_low",
-                        "draw_low",
-                    ),
-                    DrawRule::HigherThanLast => (
-                        "Draw Higher",
-                        "Forces the next card draw to have a rank equal to or higher than the previous draw",
-                        "draw_higher_than_last",
-                        "draw_higher_than_last",
-                    ),
-                    DrawRule::LowerThanLast => (
-                        "Draw Lower",
-                        "Forces the next card draw to have a rank equal to or lower than the previous draw",
-                        "draw_lower_than_last",
-                        "draw_lower_than_last",
-                    ),
-                    DrawRule::SameSuitAsLast => (
-                        "Draw Same Suit",
-                        "Forces the next card draw to have the same suit as the previous draw",
-                        "draw_same_suit_as_last",
-                        "draw_same_suit_as_last",
-                    ),
-                    DrawRule::Nothing => (
-                        "Draw Blank",
-                        "Forces the next card draw to be a blank card",
-                        "draw_nothing",
-                        "discard",
-                    ),
-                };
-                
-                (
-                    name.to_string(),
-                    description.to_string(),
-                    key.to_string(),
-                    icon.to_string(),
-                )
-            }
-            ModifierEffect::ElectromagnetBoost { .. } => continue,
-        };
-
-        let instance_index = *type_counts.entry(type_key.clone()).or_insert(0);
-        *type_counts.entry(type_key.clone()).or_insert(0) += 1;
-
-        views.push(ActiveModifierView {
-            id: format!("modifier-{}-{}", type_key, instance_index),
-            name,
-            description,
-            duration: format_modifier_duration(m.expiry),
-            icon,
-            is_held: false,
-            clears_on_hand_end: modifier_clears_on_hand_end(m.expiry),
-        });
     }
 
     if let Ok(idx) = game.get_player_index(viewer_id) {
@@ -4246,6 +4503,7 @@ pub(crate) fn visible_modifier_views(
                     icon: "electromagnet_active".to_string(),
                     is_held: false,
                     clears_on_hand_end: hands <= 1,
+                    is_personal: true,
                 });
             }
         }

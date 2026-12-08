@@ -2,7 +2,7 @@
  * Contains all poker hand comparison logic and poker-related structs
  */
 
-use std::{cmp::{Ordering::{self, Equal, Greater, Less}}, fmt::{self, Debug}};
+use std::{cmp::{Ordering::{self, Equal}}, fmt::{self, Debug}};
 
 use serde::Serialize;
 
@@ -101,7 +101,7 @@ pub(crate) static RANKS: [Rank; 13] = [
     Rank::Ace
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Suit {
     Spades,
     Diamonds,
@@ -154,7 +154,7 @@ pub(crate) struct Card {
     pub(crate) suit: Suit,
 }
 
-#[derive(Clone, Copy, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExpandedCard {
     PlayingCard(Card),
     Joker(Card),
@@ -178,59 +178,25 @@ impl Debug for ExpandedCard {
         }        
     }
 }
-impl PartialEq for ExpandedCard {
-    fn eq(&self, other: &Self) -> bool {
-        self.card().rank == other.card().rank && self.card().suit == other.card().suit
-    }
-    fn ne(&self, other: &Self) -> bool {
-        !(self == other)
-    }
-}
 impl PartialOrd for ExpandedCard {
-    fn ge(&self, other: &Self) -> bool {
-        self.card().rank >= other.card().rank      
-    }
-
-    fn gt(&self, other: &Self) -> bool {
-        self.card().rank > other.card().rank      
-    }
-
-    fn le(&self, other: &Self) -> bool {
-        self.card().rank <= other.card().rank       
-    }
-
-    fn lt(&self, other: &Self) -> bool {
-        self.card().rank < other.card().rank       
-    }
-
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        if self < other { Some(Ordering::Less) }
-        else if self > other { Some(Ordering::Greater) }
-        else { Some(Ordering::Equal) }
+        Some(self.cmp(other))
     }
 }
 impl Ord for ExpandedCard {
-    fn clamp(self, min: Self, max: Self) -> Self where Self: Sized {
-        if self < min { min }
-        else if self > max { max }
-        else { self }
-    }
-    
-    fn max(self, other: Self) -> Self where Self: Sized {
-        if other < self { self } else { other }
-    }
-    
-    fn min(self, other: Self) -> Self where Self: Sized {
-        if other < self { other } else { self }
-    }
-    
     fn cmp(&self, other: &Self) -> Ordering {
-        if self < other { Ordering::Less }
-        else if self > other { Ordering::Greater }
-        else { Ordering::Equal }
+        self.sort_key().cmp(&other.sort_key())
     }
 }
 impl ExpandedCard {
+    fn sort_key(&self) -> (Rank, u8, Suit) {
+        match self {
+            Self::Unmarked => (Rank::None, 0, Suit::Suitless),
+            Self::PlayingCard(c) => (c.rank, 1, c.suit),
+            Self::Joker(c) => (c.rank, 2, c.suit),
+        }
+    }
+
     pub(crate) fn card(&self) -> &Card {
         match self {
             Self::PlayingCard(c) | Self::Joker(c) => c,
@@ -331,8 +297,8 @@ impl HandType {
     }
 }
 pub(crate) static HAND_TYPES: [HandType; 11] = [
-    HandType::RoyalFlush, HandType::StraightFlush, HandType::FourOfAKind, HandType::Straight, 
-    HandType::FullHouse, HandType::Flush, HandType::ThreeOfAKind, HandType::TwoPair, 
+    HandType::RoyalFlush, HandType::StraightFlush, HandType::FourOfAKind, HandType::FullHouse,
+    HandType::Flush, HandType::Straight, HandType::ThreeOfAKind, HandType::TwoPair,
     HandType::Pair, HandType::HighCard, HandType::None
 ];
 
@@ -342,6 +308,7 @@ struct HandContext<'a> {
     joker_indices: Vec<usize>,
     jokers: usize,
     used_counts: [usize; 13],
+    rank_used: [bool; 13],
     suit: Option<Suit>,
 }
 impl HandContext<'_> {
@@ -349,25 +316,31 @@ impl HandContext<'_> {
         let mut organised_cards: Vec<Vec<usize>> = vec![vec![]; 13];
         let mut joker_indices: Vec<usize> = Vec::new();
         let mut jokers: usize = 0;
-        let suit_needed = suit.is_some();
-        let required_suit= suit.unwrap_or(Suit::Spades);
-        let used_counts: [usize; 13] = [0; 13];
 
-        if suit_needed {
-            cards.iter().enumerate().for_each(|(i, c)| match c {
-                ExpandedCard::Joker(_) => { jokers += 1; joker_indices.push(i); },
-                ExpandedCard::PlayingCard(card) if (suit_needed && card.suit == required_suit) || !suit_needed => { organised_cards[card.rank as usize - 1].push(i); },
-                _ => {},
-            });
-        } else {
-            cards.iter().enumerate().for_each(|(i, c)| match c {
-                ExpandedCard::Joker(_) => { jokers += 1; joker_indices.push(i); },
-                ExpandedCard::PlayingCard(card) => { organised_cards[card.rank as usize - 1].push(i); },
+        for (i, c) in cards.iter().enumerate() {
+            match c {
+                ExpandedCard::Joker(_) => {
+                    jokers += 1;
+                    joker_indices.push(i);
+                }
+                ExpandedCard::PlayingCard(card)
+                    if card.rank != Rank::None && suit.is_none_or(|required| card.suit == required) =>
+                {
+                    organised_cards[card.rank as usize - 1].push(i);
+                }
                 _ => {}
-            });            
+            }
         }
 
-        HandContext { cards, organised_cards, joker_indices, jokers, used_counts, suit }
+        HandContext {
+            cards,
+            organised_cards,
+            joker_indices,
+            jokers,
+            used_counts: [0; 13],
+            rank_used: [false; 13],
+            suit,
+        }
     }
 
     fn extract_hand(
@@ -432,25 +405,21 @@ impl Hand {
     }
 
     fn compare(&self, other: &Self) -> Ordering {
-        if self.hand_type > other.hand_type {
-            return Greater;
-        } else if self.hand_type < other.hand_type {
-            return Less;
+        if self.hand_type != other.hand_type {
+            return self.hand_type.cmp(&other.hand_type);
         }
 
-        for i in 0..self.cards.len() {
-            if self.cards[i][0] > other.cards[i][0] {
-                return Greater;
-            } else if self.cards[i][0] < other.cards[i][0] {
-                return Less;
+        for i in 0..self.cards.len().min(other.cards.len()) {
+            let cmp = self.cards[i][0].card().rank.cmp(&other.cards[i][0].card().rank);
+            if cmp != Equal {
+                return cmp;
             }
         }
 
         for i in 0..self.spare.len().min(other.spare.len()) {
-            if self.spare[i] > other.spare[i] {
-                return Greater;
-            } else if self.spare[i] < other.spare[i] {
-                return Less;
+            let cmp = self.spare[i].card().rank.cmp(&other.spare[i].card().rank);
+            if cmp != Equal {
+                return cmp;
             }
         }
 
@@ -461,30 +430,8 @@ impl PartialEq for Hand {
     fn eq(&self, other: &Self) -> bool {
         Hand::compare(&self, other) == Equal
     }
-
-    fn ne(&self, other: &Self) -> bool {
-        !(self == other)
-    }
 }
 impl PartialOrd for Hand {
-    fn lt(&self, other: &Self) -> bool {
-        Hand::compare(&self, other) == Less
-    }
-
-    fn gt(&self, other: &Self) -> bool {
-        Hand::compare(&self, other) == Greater
-    }
-
-    fn ge(&self, other: &Self) -> bool {
-        let result = Hand::compare(&self, other);
-        result == Greater || result == Equal 
-    }
-
-    fn le(&self, other: &Self) -> bool {
-        let result = Hand::compare(&self, other);
-        result == Less || result == Equal
-    }
-
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(Hand::compare(&self, other))
     }
@@ -492,27 +439,6 @@ impl PartialOrd for Hand {
 impl Ord for Hand {
     fn cmp(&self, other: &Self) -> Ordering {
         Hand::compare(&self, other)
-    }
-
-    fn clamp(self, min: Self, max: Self) -> Self
-    where
-        Self: Sized,
-    {
-        if max > self { max } else if min < self { min } else { self }
-    }
-    
-    fn max(self, other: Self) -> Self
-    where
-        Self: Sized,
-    {
-        if other < self { self } else { other }
-    }
-    
-    fn min(self, other: Self) -> Self
-    where
-        Self: Sized,
-    {
-        if other < self { other } else { self }
     }
 }
 
@@ -538,11 +464,14 @@ pub(crate) fn get_representation(
         return None;
     }
 
+    let distinct_ranks = representation.iter().any(|&n| n > 1);
+
     // recursive backtracking matcher - guaranteed to find best representation with jokers if one exists
     fn match_group(
         group: usize, 
         rep_index: usize, 
         representation: &Vec<usize>, 
+        distinct_ranks: bool,
         matched_group: &mut Vec<(Rank, Vec<usize>)>, 
         ctx: &mut HandContext<'_>) 
         -> bool 
@@ -556,24 +485,43 @@ pub(crate) fn get_representation(
         let matching_cards = ctx.organised_cards[group].len();
         let rank_uses = ctx.used_counts[group];
         let available = matching_cards - rank_uses;
+        let rank_blocked = if distinct_ranks {
+            ctx.rank_used[group]
+        } else {
+            available == 0 && ctx.rank_used[group]
+        };
 
         // checks whether the card requirement can be met for the given rank
-        if available + ctx.jokers >= cards_required {
+        if !rank_blocked && available + ctx.jokers >= cards_required {
             let cards_taken = available.min(cards_required);
             let jokers_taken = cards_required - cards_taken;
 
             let mut matched_cards = ctx.organised_cards[group][rank_uses..rank_uses + cards_taken].to_vec();
             matched_cards.extend(vec![usize::MAX; jokers_taken]);
 
+            let prev_rank_used = ctx.rank_used[group];
             ctx.used_counts[group] += cards_taken;
             ctx.jokers -= jokers_taken;
+            ctx.rank_used[group] = true;
             matched_group.push((Rank::from(group + 1), matched_cards));
 
-            if match_group(12, rep_index + 1, representation, matched_group, ctx) {
-                return true;
+            let same_next_group = representation.get(rep_index + 1) == Some(&cards_required);
+            let can_recurse = !same_next_group || !distinct_ranks || group > 0;
+            if can_recurse {
+                let next_start = if !same_next_group {
+                    12
+                } else if distinct_ranks {
+                    group - 1
+                } else {
+                    group
+                };
+                if match_group(next_start, rep_index + 1, representation, distinct_ranks, matched_group, ctx) {
+                    return true;
+                }
             }
 
             matched_group.pop();
+            ctx.rank_used[group] = prev_rank_used;
             ctx.jokers += jokers_taken;
             ctx.used_counts[group] -= cards_taken;            
         }
@@ -584,11 +532,11 @@ pub(crate) fn get_representation(
         }
 
         // no match recursion - if there are not enough cards in the current group to reach the representation, try the next group 
-        match_group(group - 1, rep_index, representation, matched_group, ctx)
+        match_group(group - 1, rep_index, representation, distinct_ranks, matched_group, ctx)
     }
 
     let mut representation_cards: Vec<(Rank, Vec<usize>)> = Vec::new();
-    if match_group(12, 0, &representation, &mut representation_cards, &mut ctx) {
+    if match_group(12, 0, &representation, distinct_ranks, &mut representation_cards, &mut ctx) {
         ctx.extract_hand(representation_cards, hand_size)
     } else {
         None

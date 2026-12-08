@@ -2,6 +2,7 @@ import React from 'react';
 import { PixelBox } from '../PixelBox/pixelbox';
 import styles from '../../pages/Game/game.module.css';
 import { GameStateData, PlayerLobbyInfo } from '../../pages/Game/game.types';
+import { getGameOverWinners } from '../../pages/Game/gameStateTransitions';
 
 interface EndGameModalProps {
     gameState: GameStateData | null;
@@ -10,6 +11,7 @@ interface EndGameModalProps {
     lobbyPlayers: PlayerLobbyInfo[];
     boxBorderColour: string;
     startNextRound: () => void;
+    continueEndless: () => void;
     backToRoom: () => void;
 }
 
@@ -20,13 +22,11 @@ export const EndGameModal: React.FC<EndGameModalProps> = React.memo(({
     lobbyPlayers,
     boxBorderColour,
     startNextRound,
+    continueEndless,
     backToRoom,
 }) => {
-    const isGameOver = (gameState?.roundName === "room" || gameState?.roundName === "gameover") && (gameState?.gamesPlayed ?? 0) > 0;
+    const { isGameOver, maxChips, winners } = getGameOverWinners(gameState);
     if (!isGameOver) return null;
-
-    const maxChips = Math.max(...(gameState?.players.map(p => p.chips) ?? [0]));
-    const winners = gameState?.players.filter(p => p.chips === maxChips && maxChips > 0) ?? [];
 
     return (
         <div className={styles.endGameOverlay}>
@@ -60,6 +60,13 @@ export const EndGameModal: React.FC<EndGameModalProps> = React.memo(({
                 </div>
 
                 <div className={styles.endGameActions}>
+                    {isHost && gameState?.canContinueEndless && (
+                        <button type="button" className={styles.btnWrapper} onClick={continueEndless}>
+                            <PixelBox innerClassName={styles.btnInner} borderColour={boxBorderColour}>
+                                Play Endless
+                            </PixelBox>
+                        </button>
+                    )}
                     {isHost && (
                         <button type="button" className={styles.btnWrapper} onClick={startNextRound}>
                             <PixelBox innerClassName={styles.btnInner} borderColour={boxBorderColour}>

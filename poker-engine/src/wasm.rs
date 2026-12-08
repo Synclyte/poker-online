@@ -61,6 +61,13 @@ impl GameAPI {
         }
     }
 
+    pub fn continue_endless(&mut self) -> String {
+        match self.game.continue_endless() {
+            Ok(events) => api::move_result_json(&self.game, usize::MAX, events),
+            Err(error) => api::error_json(&error),
+        }
+    }
+
     pub fn player_move(&mut self, player_id: i32, action: String) -> String {
         let result = (|| {
             let player_id = api::parse_player_id(player_id)?;

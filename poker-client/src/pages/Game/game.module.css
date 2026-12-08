@@ -46,6 +46,8 @@
     --anim-special-reveal-pause-ms: 450;
     --anim-check-ms: 350;
     --anim-fold-ms: 300;
+    --anim-bot-turn-delay-ms: 250;
+    --anim-bot-action-delay-ms: 180;
 
     color: var(--text-colour);
 }

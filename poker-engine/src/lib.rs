@@ -104,7 +104,7 @@ pub enum ErrorType {
     Warning,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum PlayerType {
     Human,
     Computer(AI),
@@ -360,19 +360,41 @@ pub(crate) enum MoveAction {
         #[serde(skip_serializing_if = "Option::is_none")]
         total_bet: Option<i32>,
     },
-    DealHole { count: usize },
-    DealCommunity { count: usize },
+    DealHole {
+        count: usize,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        public_cards: Vec<api::CardView>,
+    },
+    DealCommunity {
+        count: usize,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        cards: Vec<api::CardView>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        street: Option<String>,
+    },
     DealSpecial {
         count: usize,
         #[serde(skip_serializing_if = "Option::is_none")]
         source_slot: Option<usize>,
     },
     RemoveCommunity { index: usize },
-    ReplaceHole { index: usize },
-    ReplaceCommunity { index: usize },
+    ReplaceHole {
+        index: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        public_card: Option<api::CardView>,
+    },
+    ReplaceCommunity {
+        index: usize,
+        card: api::CardView,
+    },
     ReplaceSpecial { index: usize },
     SwapHands { target_id: usize },
-    RevealCard { target_id: usize, card_index: usize },
+    RevealCard {
+        target_id: usize,
+        card_index: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        public_card: Option<api::CardView>,
+    },
     GainChips {
         amount: i32,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -387,6 +409,9 @@ pub(crate) enum MoveAction {
     SwapHuman,
     DraftSkippedFull,
     HandSwapFailed,
+    PlayerFolded,
+    SyncModifiers { modifiers: Vec<special::ActiveModifierView> },
+    AddPot { amount: i32 },
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -402,6 +427,7 @@ pub struct Game {
     pub(crate) ctx: GameContext,
     pub(crate) round: Round,
     pub(crate) games_played: i32,
+    pub(crate) endless_mode: bool,
     pub(crate) players: Vec<Player>,
     pub(crate) turn_index: usize,
     pub(crate) dealer_index: usize,
@@ -439,6 +465,7 @@ impl Game {
             ctx, 
             round: Round::Room, 
             games_played: 0,
+            endless_mode: false,
             players: Vec::new(), 
             turn_index: 0,
             dealer_index: 0,
@@ -606,6 +633,7 @@ impl Game {
         }
 
         self.games_played = 0;
+        self.endless_mode = false;
         self.winner_ids.clear();
         self.players.retain(|p| !p.remove);
 
@@ -667,12 +695,51 @@ impl Game {
         Ok(events)
     }
 
+    fn has_eligible_endless_players(&self) -> bool {
+        let active_players = self
+            .players
+            .iter()
+            .filter(|p| !p.remove && p.chips > 0)
+            .count();
+        let active_humans = self
+            .players
+            .iter()
+            .filter(|p| !p.remove && matches!(p.player_type, PlayerType::Human) && p.chips > 0)
+            .count();
+        active_players > 1 && active_humans > 0
+    }
+
+    pub(crate) fn can_continue_endless(&self) -> bool {
+        self.round == Round::GameEnd && !self.endless_mode && self.has_eligible_endless_players()
+    }
+
+    pub(crate) fn continue_endless(&mut self) -> Result<Vec<MoveEvent>, GameError> {
+        if !self.can_continue_endless() {
+            return Err(GameError::InvalidRound);
+        }
+
+        self.endless_mode = true;
+        self.winner_ids.clear();
+        self.round = Round::Preround;
+
+        let mut events = Vec::new();
+        self.start_new_hand(&mut events);
+        if self.round != Round::Room && self.round != Round::GameEnd {
+            self.advance_game_loop(&mut events);
+        }
+        Ok(events)
+    }
+
     /**
      * Public API allowing players to make moves to modify the internal game state
      * Given a player id and action, handles the full process of validating, executing, and advancing the game loop
      * Returns a JSON string containing either an error or a response indicating the events which occurred and the complete new game state
      */
     pub(crate) fn player_move(&mut self, player_id: usize, action: Action) -> Result<Vec<MoveEvent>, GameError> {
+        if !matches!(self.round, Round::Preflop | Round::Flop | Round::Turn | Round::River) {
+            return Err(GameError::InvalidRound);
+        }
+
         let current_turn_id = self.players
             .get(self.turn_index)
             .map(|player| player.id)
@@ -765,7 +832,14 @@ impl Game {
             if !self.pending_drafts.is_empty() {
                 if let Some(pos) = self.pending_drafts.iter().position(|d| d.player_id == pid) {
                     let draft = self.pending_drafts.remove(pos);
-                    if let Some(&card) = draft.options.first() {
+                    let chosen_card = match &self.players[index].player_type {
+                        PlayerType::Computer(ai) => {
+                            let choice_idx = ai.choose_draft_option(&draft.options, index, self);
+                            draft.options.get(choice_idx).copied().or_else(|| draft.options.first().copied())
+                        }
+                        PlayerType::Human => draft.options.first().copied(),
+                    };
+                    if let Some(card) = chosen_card {
                         self.grant_drafted_card(pid, card, draft.bypass_limit, &mut event_log);
                     }
                     if self.round == Round::WinnerDraft && self.pending_drafts.is_empty() {
@@ -836,33 +910,39 @@ impl Game {
             }
 
             let turn_complete = self.current_turn_complete();
-            let current_player = &self.players[self.turn_index];
 
             if !turn_complete {
-                match current_player.player_type {
-                    PlayerType::Computer(mut ai) => {
-                        let ai_actions: Vec<Action> = ai.calculate_next_action(self.turn_index, self);
+                let turn_idx = self.turn_index;
+                if matches!(self.players[turn_idx].player_type, PlayerType::Computer(_)) {
+                    let PlayerType::Computer(mut ai) = std::mem::replace(
+                        &mut self.players[turn_idx].player_type,
+                        PlayerType::Human,
+                    ) else {
+                        unreachable!();
+                    };
 
-                        for ai_action in ai_actions {
-                            let res = self.apply_action(self.turn_index, ai_action, events);
-                            if res.is_err() {
-                                if self.apply_action(self.turn_index, Action::Call, events).is_err() {
-                                    let _ = self.apply_action(self.turn_index, Action::Fold, events);
-                                }
-                            }
+                    let ai_action = ai.choose_next_action(turn_idx, self);
+                    self.players[turn_idx].player_type = PlayerType::Computer(ai);
+
+                    let res = self.apply_action(turn_idx, ai_action, events);
+                    if res.is_err() {
+                        if self.apply_action(turn_idx, Action::Call, events).is_err() {
+                            let _ = self.apply_action(turn_idx, Action::Fold, events);
                         }
-                        
-                        if self.current_turn_complete() {
-                            self.advance_turn_index();
+                    }
+
+                    if self.current_turn_complete() {
+                        if let PlayerType::Computer(ref mut ai) = self.players[turn_idx].player_type {
+                            ai.on_turn_end();
                         }
-                        continue;
+                        self.advance_turn_index(events);
                     }
-                    PlayerType::Human => {
-                        break;
-                    }
+                    continue;
+                } else {
+                    break;
                 }
             } else {
-                self.advance_turn_index();
+                self.advance_turn_index(events);
             }          
         }
     }
@@ -895,6 +975,8 @@ impl Game {
             }
             Action::Call => {
                 let call_amount = self.player_bet_limits(player_index).call_cost;
+                let mod_before = (call_amount > 0 && self.special.pot_multiplier() != 1.0)
+                    .then(|| special::public_modifier_views(self));
                 {
                     let p = &mut self.players[player_index];
                     p.chips -= call_amount;
@@ -917,6 +999,9 @@ impl Game {
                         self,
                         &mut action_events,
                     );
+                }
+                if let Some(before) = mod_before {
+                    self.emit_public_modifiers_if_changed(&before, &mut action_events);
                 }
             }
             Action::Raise { amount } => {
@@ -947,6 +1032,8 @@ impl Game {
                     return Err(GameError::RaiseBelowMin);
                 }
 
+                let mod_before = (raise_cost > 0 && self.special.pot_multiplier() != 1.0)
+                    .then(|| special::public_modifier_views(self));
                 let p = &mut self.players[player_index];
                 p.chips -= raise_cost;
                 p.round_bet += raise_cost;
@@ -984,6 +1071,9 @@ impl Game {
                         &mut action_events,
                     );
                 }
+                if let Some(before) = mod_before {
+                    self.emit_public_modifiers_if_changed(&before, &mut action_events);
+                }
             }
             Action::Timeout => {
                 self.force_fold_player(player_index, &mut action_events);
@@ -993,17 +1083,20 @@ impl Game {
                     return Err(GameError::SpecialCardsBlocked);
                 }
 
+                let before = special::public_modifier_views(self);
                 // special card usage should be visible before its effects
                 let used_slot = card.use_card(player_id, target_id, card_index, slot_index, self, &mut action_events)?;
                 if let Action::PlaySpecial { slot_index: ref mut logged_slot, .. } = logged_action {
                     *logged_slot = Some(used_slot);
                 }
+                self.emit_public_modifiers_if_changed(&before, &mut action_events);
             },
             Action::DiscardSpecial { card_index } => {
                 if card_index >= self.players[player_index].special_cards.len() {
                     return Err(GameError::CardIndexInvalid);
                 }
 
+                let before = special::public_modifier_views(self);
                 let card = self.players[player_index].special_cards[card_index];
                 let copy_ordinal = self.players[player_index].special_cards[..card_index]
                     .iter()
@@ -1011,6 +1104,7 @@ impl Game {
                     .count();
                 self.players[player_index].special_cards.remove(card_index);
                 card.discard_card(player_id, card_index, copy_ordinal, self, &mut action_events)?;
+                self.emit_public_modifiers_if_changed(&before, &mut action_events);
             }
         }
 
@@ -1055,16 +1149,41 @@ impl Game {
         current_player.folded || current_player.acted || current_player.turn_ended || (self.is_player_all_in(current_player) && !can_play_specials)
     }
 
-    fn advance_turn_index(&mut self) {
+    fn emit_public_modifiers_if_changed(
+        &self,
+        before: &[special::ActiveModifierView],
+        events: &mut Vec<MoveEvent>,
+    ) {
+        let after = special::public_modifier_views(self);
+        let baseline = events
+            .iter()
+            .rev()
+            .find_map(|e| match &e.action {
+                MoveAction::SyncModifiers { modifiers } => Some(modifiers.as_slice()),
+                _ => None,
+            })
+            .unwrap_or(before);
+        if after != baseline {
+            events.push(MoveEvent {
+                actor_id: None,
+                action: MoveAction::SyncModifiers { modifiers: after },
+                private: false,
+            });
+        }
+    }
+
+    fn advance_turn_index(&mut self, events: &mut Vec<MoveEvent>) {
         self.turn_index = (self.turn_index + 1) % self.players.len();
 
+        let before = special::public_modifier_views(self);
         let next_player_id = self.players[self.turn_index].id;
         // clear expired blocks
         special::on_event(
             GameEvent::TurnAdvanced { player_id: next_player_id },
             self,
-            &mut Vec::new(),
+            events,
         );
+        self.emit_public_modifiers_if_changed(&before, events);
     }
 
     /**
@@ -1080,41 +1199,74 @@ impl Game {
 
     fn process_pots(&mut self) {
         loop {
-            let mut min_bet = i32::MAX;
-            let mut active_bets = 0;
+            let min_active_bet = self
+                .players
+                .iter()
+                .filter(|p| !p.folded && p.round_bet > 0)
+                .map(|p| p.round_bet)
+                .min();
 
-            for p in &self.players {
-                if p.round_bet > 0 {
-                    min_bet = min_bet.min(p.round_bet);
-                    active_bets += 1;
+            let Some(slice_bet) = min_active_bet else {
+                let mut dead_money = 0;
+                for player in &mut self.players {
+                    if player.round_bet > 0 {
+                        dead_money += player.round_bet;
+                        player.round_bet = 0;
+                    }
                 }
-            }
-
-            if active_bets == 0 || min_bet == i32::MAX {
+                if dead_money > 0 {
+                    if let Some(last_pot) = self.pots.last_mut() {
+                        last_pot.amount += dead_money;
+                    } else {
+                        let non_folded_ids: Vec<usize> = self
+                            .players
+                            .iter()
+                            .filter(|p| !p.folded)
+                            .map(|p| p.id)
+                            .collect();
+                        self.pots.push(Pot {
+                            amount: dead_money,
+                            players: non_folded_ids,
+                        });
+                    }
+                }
                 break;
-            }
+            };
 
-            if self.pots.is_empty() {
-                self.pots.push(Pot { amount: 0, players: Vec::new() });
+            let slice_eligible: Vec<usize> = self
+                .players
+                .iter()
+                .filter(|p| !p.folded && p.round_bet > 0)
+                .map(|p| p.id)
+                .collect();
+
+            let can_merge_into_last = self.pots.last().is_some_and(|last_pot| {
+                let last_active_eligible: Vec<usize> = self
+                    .players
+                    .iter()
+                    .filter(|p| !p.folded && last_pot.players.contains(&p.id))
+                    .map(|p| p.id)
+                    .collect();
+                last_active_eligible.is_empty() || last_active_eligible == slice_eligible
+            });
+
+            if !can_merge_into_last {
+                self.pots.push(Pot {
+                    amount: 0,
+                    players: Vec::new(),
+                });
             }
 
             let pot_i = self.pots.len() - 1;
-            
-            for player in self.players.iter_mut() {
+            for player in &mut self.players {
                 if player.round_bet > 0 {
-                    let contribution = player.round_bet.min(min_bet);
+                    let contribution = player.round_bet.min(slice_bet);
                     player.round_bet -= contribution;
-                    
                     self.pots[pot_i].amount += contribution;
-                    if !self.pots[pot_i].players.contains(&player.id) {
+                    if !player.folded && !self.pots[pot_i].players.contains(&player.id) {
                         self.pots[pot_i].players.push(player.id);
                     }
                 }
-            }
-
-            let has_remaining_bets = self.players.iter().any(|p| p.round_bet > 0);
-            if has_remaining_bets {
-                self.pots.push(Pot { amount: 0, players: Vec::new() });
             }
         }
 
@@ -1148,6 +1300,9 @@ impl Game {
             p.round_bet = 0;
             p.acted = false;
             p.turn_ended = false;
+            if let PlayerType::Computer(ref mut ai) = p.player_type {
+                ai.on_new_street();
+            }
         }
         self.bet = 0;
         self.round_pool = 0;
@@ -1171,16 +1326,16 @@ impl Game {
 
         match self.round {
             Round::Preflop => {
-                self.deal_community_cards(3, events);
+                self.deal_community_cards(3, Some(Round::Flop), events);
                 self.deal_special_cards(1, events);
                 self.round = Round::Flop;
             }
             Round::Flop => {
-                self.deal_community_cards(1, events);
+                self.deal_community_cards(1, Some(Round::Turn), events);
                 self.round = Round::Turn;
             }
             Round::Turn => {
-                self.deal_community_cards(1, events);
+                self.deal_community_cards(1, Some(Round::River), events);
                 self.round = Round::River;
             }
             Round::River => {
@@ -1304,7 +1459,7 @@ impl Game {
 
             // reset ai params
             if let PlayerType::Computer(ref mut ai) = p.player_type {
-                ai.update_round_parameters();
+                ai.on_new_hand();
             }
         }
 
@@ -1333,11 +1488,20 @@ impl Game {
     }
 
     pub(crate) fn deal_hole_card(&mut self, player_id: usize, events: &mut Vec<MoveEvent>) {
+        self.deal_hole_card_inner(player_id, false, events);
+    }
+
+    pub(crate) fn deal_public_hole_card(&mut self, player_id: usize, events: &mut Vec<MoveEvent>) {
+        self.deal_hole_card_inner(player_id, true, events);
+    }
+
+    fn deal_hole_card_inner(&mut self, player_id: usize, is_public: bool, events: &mut Vec<MoveEvent>) {
         let player_index = self.get_player_index(player_id).unwrap();
         if self.players[player_index].folded {
             return;
         }
 
+        let before = special::public_modifier_views(self);
         let reference_card = self.players[player_index]
             .cards
             .last()
@@ -1349,15 +1513,29 @@ impl Game {
             reference_card,
             events,
         );
+        let visibility = if is_public {
+            self.players.iter().map(|p| p.id).collect::<Vec<usize>>()
+        } else {
+            Vec::new()
+        };
         let player_index = self.get_player_index(player_id).unwrap();
         self.players[player_index].cards.push(next_card);
-        self.players[player_index].card_visibility.push(vec![]);
+        self.players[player_index].card_visibility.push(visibility);
 
-        events.push(MoveEvent { 
-            actor_id: Some(player_id), 
-            action: MoveAction::DealHole { count: 1 }, 
-            private: false 
+        let public_cards = if is_public {
+            vec![api::convert_to_cardview(&next_card)]
+        } else {
+            Vec::new()
+        };
+        events.push(MoveEvent {
+            actor_id: Some(player_id),
+            action: MoveAction::DealHole {
+                count: 1,
+                public_cards,
+            },
+            private: false,
         });
+        self.emit_public_modifiers_if_changed(&before, events);
     }
 
     /**
@@ -1371,10 +1549,13 @@ impl Game {
 
         self.players[player_index].cards[card_idx] = replacement;
 
-        events.push(MoveEvent { 
-            actor_id: Some(player_id), 
-            action: MoveAction::ReplaceHole { index: card_idx }, 
-            private: false 
+        events.push(MoveEvent {
+            actor_id: Some(player_id),
+            action: MoveAction::ReplaceHole {
+                index: card_idx,
+                public_card: None,
+            },
+            private: false,
         });
 
         Ok(())
@@ -1390,10 +1571,13 @@ impl Game {
 
         self.community[card_idx] = replacement;
 
-        events.push(MoveEvent { 
-            actor_id: None, 
-            action: MoveAction::ReplaceCommunity { index: card_idx }, 
-            private: false 
+        events.push(MoveEvent {
+            actor_id: None,
+            action: MoveAction::ReplaceCommunity {
+                index: card_idx,
+                card: api::convert_to_cardview(&replacement),
+            },
+            private: false,
         });
 
         Ok(())
@@ -1584,7 +1768,9 @@ impl Game {
     }
 
     pub(crate) fn progress_luck(&self) -> f64 {
-        let progress = if self.ctx.round_limit <= 0 {
+        let progress = if self.endless_mode {
+            1.0
+        } else if self.ctx.round_limit <= 0 {
             0.0
         } else {
             (self.games_played as f64 / self.ctx.round_limit as f64).clamp(0.0, 1.0)
@@ -1716,19 +1902,21 @@ impl Game {
                 continue;
             }
 
-            match self.players[idx].player_type {
-                PlayerType::Computer(_) => {
-                    if let Some(&auto_card) = options.first() {
-                        self.grant_drafted_card(player_id, auto_card, false, events);
-                    }
+            let chosen_draft_card = match &self.players[idx].player_type {
+                PlayerType::Computer(ai) => {
+                    let choice_idx = ai.choose_draft_option(&options, idx, self);
+                    options.get(choice_idx).copied().or_else(|| options.first().copied())
                 }
-                PlayerType::Human => {
-                    self.pending_drafts.push(WinnerDraft {
-                        player_id,
-                        options,
-                        bypass_limit: false,
-                    });
-                }
+                PlayerType::Human => None,
+            };
+            if let Some(auto_card) = chosen_draft_card {
+                self.grant_drafted_card(player_id, auto_card, false, events);
+            } else if matches!(self.players[idx].player_type, PlayerType::Human) {
+                self.pending_drafts.push(WinnerDraft {
+                    player_id,
+                    options,
+                    bypass_limit: false,
+                });
             }
         }
 
@@ -1821,11 +2009,6 @@ impl Game {
 
         special::on_event(GameEvent::HandEnded, self, events);
 
-        if self.games_played >= self.ctx.round_limit {
-            self.end_game();
-            return;
-        }
-
         if self.players.is_empty() {
             self.dealer_index = 0;
             self.round = Round::Room;
@@ -1842,6 +2025,17 @@ impl Game {
         } else {
             self.get_next_player_with_chips(adjusted_dealer)
         };
+
+        if !self.endless_mode && self.games_played >= self.ctx.round_limit {
+            if self.has_eligible_endless_players() {
+                self.record_winners();
+                self.round = Round::GameEnd;
+            } else {
+                self.end_game();
+            }
+            return;
+        }
+
         self.round = Round::Preround;
     }
 
@@ -1849,18 +2043,26 @@ impl Game {
      * Handles the full process of dealing n community cards to the board, consuming a use of active
        draw rules and populating a given event Vector
      */
-    fn deal_community_cards(&mut self, count: usize, events: &mut Vec<MoveEvent>) {
+    fn deal_community_cards(&mut self, count: usize, street: Option<Round>, events: &mut Vec<MoveEvent>) {
+        let before = special::public_modifier_views(self);
+        let mut dealt_cards = Vec::with_capacity(count);
         for _ in 0..count {
             let reference_card = self.community.last().copied();
             let card = special::draw_deck_card(self, DrawTarget::Community, reference_card, events);
             self.community.push(card);
+            dealt_cards.push(api::convert_to_cardview(&card));
         }
 
-        events.push(MoveEvent { 
-            actor_id: None, 
-            action: MoveAction::DealCommunity { count }, 
-            private: false 
+        events.push(MoveEvent {
+            actor_id: None,
+            action: MoveAction::DealCommunity {
+                count,
+                cards: dealt_cards,
+                street: street.map(|r| r.to_string()),
+            },
+            private: false,
         });
+        self.emit_public_modifiers_if_changed(&before, events);
     }
 
     fn remove_community_card(&mut self, index: usize, events: &mut Vec<MoveEvent>) -> Result<(), GameError> {
@@ -1934,10 +2136,17 @@ impl Game {
         }
     }
 
-    fn end_game(&mut self) {
+    fn record_winners(&mut self) {
         let max_chips = self.players.iter().map(|p| p.chips).max().unwrap_or(0);
-        let winners: Vec<usize> = self.players.iter().filter_map(|p| if p.chips == max_chips { Some(p.id) } else { None }).collect();
-        self.winner_ids = winners;
+        self.winner_ids = self
+            .players
+            .iter()
+            .filter_map(|p| (p.chips == max_chips).then_some(p.id))
+            .collect();
+    }
+
+    fn end_game(&mut self) {
+        self.record_winners();
 
         special::on_event(GameEvent::GameEnded, self, &mut Vec::new());
 
@@ -1986,12 +2195,18 @@ impl Game {
 
                 match target {
                     api::CardTarget::Board => {
+                        let mut dealt_cards = Vec::with_capacity(count);
                         for _ in 0..count {
                             self.community.push(card);
+                            dealt_cards.push(api::convert_to_cardview(&card));
                         }
                         events.push(MoveEvent {
                             actor_id: None,
-                            action: MoveAction::DealCommunity { count },
+                            action: MoveAction::DealCommunity {
+                                count,
+                                cards: dealt_cards,
+                                street: None,
+                            },
                             private: false,
                         });
                     }
@@ -2003,7 +2218,10 @@ impl Game {
                         }
                         events.push(MoveEvent {
                             actor_id: Some(player_id),
-                            action: MoveAction::DealHole { count },
+                            action: MoveAction::DealHole {
+                                count,
+                                public_cards: Vec::new(),
+                            },
                             private: false,
                         });
                     }
@@ -2144,11 +2362,17 @@ impl Game {
                 self.pending_drafts.clear();
 
                 let mut skipped = 0usize;
-                for _ in 0..count {
+                for step in 0..count {
                     self.end_hand(&mut events);
                     skipped += 1;
                     if matches!(self.round, Round::GameEnd | Round::Room) {
                         break;
+                    }
+                    if step + 1 < count && self.round == Round::Preround {
+                        for p in self.players.iter_mut() {
+                            p.folded = p.chips == 0;
+                        }
+                        special::on_event(GameEvent::HandStarted, self, &mut events);
                     }
                 }
 
@@ -2204,35 +2428,38 @@ impl Game {
                     return Err(GameError::InvalidAction);
                 }
 
-                match self.players[idx].player_type {
-                    PlayerType::Computer(_) => {
-                        let card = options[0];
-                        self.grant_drafted_card(player_id, card, true, &mut events);
-                        Ok((
-                            api::ConsoleCommandOutcome::BotCardDrafted {
-                                player_id,
-                                simulated_chips: chips,
-                                card,
-                            },
-                            events,
-                        ))
+                let chosen_bot_card = match &self.players[idx].player_type {
+                    PlayerType::Computer(ai) => {
+                        let choice_idx = ai.choose_draft_option(&options, idx, self);
+                        Some(options[choice_idx])
                     }
-                    PlayerType::Human => {
-                        self.pending_drafts.retain(|d| d.player_id != player_id);
-                        self.pending_drafts.push(WinnerDraft {
+                    PlayerType::Human => None,
+                };
+                if let Some(card) = chosen_bot_card {
+                    self.grant_drafted_card(player_id, card, true, &mut events);
+                    Ok((
+                        api::ConsoleCommandOutcome::BotCardDrafted {
                             player_id,
-                            options,
-                            bypass_limit: true,
-                        });
-                        Ok((
-                            api::ConsoleCommandOutcome::HumanCardDraftStarted {
-                                player_id,
-                                simulated_chips: chips,
-                                pot_ratio,
-                            },
-                            events,
-                        ))
-                    }
+                            simulated_chips: chips,
+                            card,
+                        },
+                        events,
+                    ))
+                } else {
+                    self.pending_drafts.retain(|d| d.player_id != player_id);
+                    self.pending_drafts.push(WinnerDraft {
+                        player_id,
+                        options,
+                        bypass_limit: true,
+                    });
+                    Ok((
+                        api::ConsoleCommandOutcome::HumanCardDraftStarted {
+                            player_id,
+                            simulated_chips: chips,
+                            pot_ratio,
+                        },
+                        events,
+                    ))
                 }
             }
         }

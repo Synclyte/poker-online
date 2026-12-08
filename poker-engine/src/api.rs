@@ -27,7 +27,7 @@ struct ErrorResponse {
     message: String,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "visibility", rename_all = "camelCase")]
 pub(crate) enum CardView {
     Hidden,
@@ -104,6 +104,8 @@ pub(crate) struct GameState {
     pub players: Vec<PlayerState>,
     pub modifiers: Vec<ActiveModifierView>,
     pub games_played: i32,
+    pub is_endless: bool,
+    pub can_continue_endless: bool,
     pub max_bet: Option<i32>,
     pub winner_draft_options: Option<Vec<WinnerDraftOption>>,
     pub winner_draft_pending_players: Vec<usize>,
@@ -639,7 +641,7 @@ pub(crate) fn added_player_json(id: usize) -> String {
     ok_json(&AddPlayerResponse { id })
 }
 
-fn convert_to_cardview(c: &ExpandedCard) -> CardView {
+pub(crate) fn convert_to_cardview(c: &ExpandedCard) -> CardView {
     match c {
         ExpandedCard::PlayingCard(_) | ExpandedCard::Joker(_) => CardView::Visible {
             value: c.to_string(),
@@ -768,6 +770,8 @@ pub(crate) fn view_game_state(game: &Game, viewer_id: usize) -> GameState {
         players: player_states,
         modifiers: visible_modifiers,
         games_played: game.games_played,
+        is_endless: game.endless_mode,
+        can_continue_endless: game.can_continue_endless(),
         max_bet: game.get_current_max_bet(),
         winner_draft_options: game
             .pending_drafts
