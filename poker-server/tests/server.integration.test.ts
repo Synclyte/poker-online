@@ -231,8 +231,32 @@ describe('poker-server Socket.IO + WASM integration', () => {
         observer.emit('getPublicLobbies');
         const lobbies = await lobbiesPromise;
 
+        expect(privHost.roomId).not.toBe(pubHost.roomId);
+        expect(pubHost.roomId).toMatch(/^[a-z0-9]{3}$/);
         expect(lobbies.some(l => l.roomId === pubHost.roomId)).toBe(true);
         expect(lobbies.some(l => l.roomId === privHost.roomId)).toBe(false);
+    });
+
+    it('retries room ID generation when createGame encounters an existing roomId', async () => {
+        const sequence = ['dup', 'dup', 'nxt'];
+        let seqIndex = 0;
+        const { baseUrl } = await bootServer({
+            generateRoomId: () => sequence[seqIndex++] ?? 'fallback',
+        });
+
+        const pubHost = await createHostedRoom(baseUrl, { isPrivate: false, playerName: 'FirstHost' });
+        const privHost = await createHostedRoom(baseUrl, { isPrivate: true, playerName: 'SecondHost' });
+
+        expect(pubHost.roomId).toBe('dup');
+        expect(privHost.roomId).toBe('nxt');
+
+        const observer = await connectClient(baseUrl);
+        const lobbiesPromise = waitForEvent<Array<{ roomId: string }>>(observer, 'publicLobbies');
+        observer.emit('getPublicLobbies');
+        const lobbies = await lobbiesPromise;
+
+        expect(lobbies.some(l => l.roomId === 'dup')).toBe(true);
+        expect(lobbies.some(l => l.roomId === 'nxt')).toBe(false);
     });
 
     it('handles joinGame normally and rejects joining when full of humans', async () => {
@@ -638,6 +662,7 @@ describe('poker-server Socket.IO + WASM integration', () => {
             const state = await p0Preflop;
 
             p1.socket.disconnect();
+            await waitUntil(() => server.getState().sessionMap.get(p1.sessionToken)?.disconnectTimer !== undefined);
             const reconnectedSocket = await connectClient(baseUrl);
             const reconnPromise = waitForEvent<{ roomId: string; playerId: number }>(reconnectedSocket, 'playerReconnect');
             reconnectedSocket.emit('reconnectGame', p1.sessionToken);
