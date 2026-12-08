@@ -427,6 +427,7 @@ pub struct Game {
     pub(crate) ctx: GameContext,
     pub(crate) round: Round,
     pub(crate) games_played: i32,
+    pub(crate) endless_mode: bool,
     pub(crate) players: Vec<Player>,
     pub(crate) turn_index: usize,
     pub(crate) dealer_index: usize,
@@ -464,6 +465,7 @@ impl Game {
             ctx, 
             round: Round::Room, 
             games_played: 0,
+            endless_mode: false,
             players: Vec::new(), 
             turn_index: 0,
             dealer_index: 0,
@@ -631,6 +633,7 @@ impl Game {
         }
 
         self.games_played = 0;
+        self.endless_mode = false;
         self.winner_ids.clear();
         self.players.retain(|p| !p.remove);
 
@@ -692,12 +695,51 @@ impl Game {
         Ok(events)
     }
 
+    fn has_eligible_endless_players(&self) -> bool {
+        let active_players = self
+            .players
+            .iter()
+            .filter(|p| !p.remove && p.chips > 0)
+            .count();
+        let active_humans = self
+            .players
+            .iter()
+            .filter(|p| !p.remove && matches!(p.player_type, PlayerType::Human) && p.chips > 0)
+            .count();
+        active_players > 1 && active_humans > 0
+    }
+
+    pub(crate) fn can_continue_endless(&self) -> bool {
+        self.round == Round::GameEnd && !self.endless_mode && self.has_eligible_endless_players()
+    }
+
+    pub(crate) fn continue_endless(&mut self) -> Result<Vec<MoveEvent>, GameError> {
+        if !self.can_continue_endless() {
+            return Err(GameError::InvalidRound);
+        }
+
+        self.endless_mode = true;
+        self.winner_ids.clear();
+        self.round = Round::Preround;
+
+        let mut events = Vec::new();
+        self.start_new_hand(&mut events);
+        if self.round != Round::Room && self.round != Round::GameEnd {
+            self.advance_game_loop(&mut events);
+        }
+        Ok(events)
+    }
+
     /**
      * Public API allowing players to make moves to modify the internal game state
      * Given a player id and action, handles the full process of validating, executing, and advancing the game loop
      * Returns a JSON string containing either an error or a response indicating the events which occurred and the complete new game state
      */
     pub(crate) fn player_move(&mut self, player_id: usize, action: Action) -> Result<Vec<MoveEvent>, GameError> {
+        if !matches!(self.round, Round::Preflop | Round::Flop | Round::Turn | Round::River) {
+            return Err(GameError::InvalidRound);
+        }
+
         let current_turn_id = self.players
             .get(self.turn_index)
             .map(|player| player.id)
@@ -1157,41 +1199,74 @@ impl Game {
 
     fn process_pots(&mut self) {
         loop {
-            let mut min_bet = i32::MAX;
-            let mut active_bets = 0;
+            let min_active_bet = self
+                .players
+                .iter()
+                .filter(|p| !p.folded && p.round_bet > 0)
+                .map(|p| p.round_bet)
+                .min();
 
-            for p in &self.players {
-                if p.round_bet > 0 {
-                    min_bet = min_bet.min(p.round_bet);
-                    active_bets += 1;
+            let Some(slice_bet) = min_active_bet else {
+                let mut dead_money = 0;
+                for player in &mut self.players {
+                    if player.round_bet > 0 {
+                        dead_money += player.round_bet;
+                        player.round_bet = 0;
+                    }
                 }
-            }
-
-            if active_bets == 0 || min_bet == i32::MAX {
+                if dead_money > 0 {
+                    if let Some(last_pot) = self.pots.last_mut() {
+                        last_pot.amount += dead_money;
+                    } else {
+                        let non_folded_ids: Vec<usize> = self
+                            .players
+                            .iter()
+                            .filter(|p| !p.folded)
+                            .map(|p| p.id)
+                            .collect();
+                        self.pots.push(Pot {
+                            amount: dead_money,
+                            players: non_folded_ids,
+                        });
+                    }
+                }
                 break;
-            }
+            };
 
-            if self.pots.is_empty() {
-                self.pots.push(Pot { amount: 0, players: Vec::new() });
+            let slice_eligible: Vec<usize> = self
+                .players
+                .iter()
+                .filter(|p| !p.folded && p.round_bet > 0)
+                .map(|p| p.id)
+                .collect();
+
+            let can_merge_into_last = self.pots.last().is_some_and(|last_pot| {
+                let last_active_eligible: Vec<usize> = self
+                    .players
+                    .iter()
+                    .filter(|p| !p.folded && last_pot.players.contains(&p.id))
+                    .map(|p| p.id)
+                    .collect();
+                last_active_eligible.is_empty() || last_active_eligible == slice_eligible
+            });
+
+            if !can_merge_into_last {
+                self.pots.push(Pot {
+                    amount: 0,
+                    players: Vec::new(),
+                });
             }
 
             let pot_i = self.pots.len() - 1;
-            
-            for player in self.players.iter_mut() {
+            for player in &mut self.players {
                 if player.round_bet > 0 {
-                    let contribution = player.round_bet.min(min_bet);
+                    let contribution = player.round_bet.min(slice_bet);
                     player.round_bet -= contribution;
-                    
                     self.pots[pot_i].amount += contribution;
-                    if !self.pots[pot_i].players.contains(&player.id) {
+                    if !player.folded && !self.pots[pot_i].players.contains(&player.id) {
                         self.pots[pot_i].players.push(player.id);
                     }
                 }
-            }
-
-            let has_remaining_bets = self.players.iter().any(|p| p.round_bet > 0);
-            if has_remaining_bets {
-                self.pots.push(Pot { amount: 0, players: Vec::new() });
             }
         }
 
@@ -1693,7 +1768,9 @@ impl Game {
     }
 
     pub(crate) fn progress_luck(&self) -> f64 {
-        let progress = if self.ctx.round_limit <= 0 {
+        let progress = if self.endless_mode {
+            1.0
+        } else if self.ctx.round_limit <= 0 {
             0.0
         } else {
             (self.games_played as f64 / self.ctx.round_limit as f64).clamp(0.0, 1.0)
@@ -1932,11 +2009,6 @@ impl Game {
 
         special::on_event(GameEvent::HandEnded, self, events);
 
-        if self.games_played >= self.ctx.round_limit {
-            self.end_game();
-            return;
-        }
-
         if self.players.is_empty() {
             self.dealer_index = 0;
             self.round = Round::Room;
@@ -1953,6 +2025,17 @@ impl Game {
         } else {
             self.get_next_player_with_chips(adjusted_dealer)
         };
+
+        if !self.endless_mode && self.games_played >= self.ctx.round_limit {
+            if self.has_eligible_endless_players() {
+                self.record_winners();
+                self.round = Round::GameEnd;
+            } else {
+                self.end_game();
+            }
+            return;
+        }
+
         self.round = Round::Preround;
     }
 
@@ -2053,10 +2136,17 @@ impl Game {
         }
     }
 
-    fn end_game(&mut self) {
+    fn record_winners(&mut self) {
         let max_chips = self.players.iter().map(|p| p.chips).max().unwrap_or(0);
-        let winners: Vec<usize> = self.players.iter().filter_map(|p| if p.chips == max_chips { Some(p.id) } else { None }).collect();
-        self.winner_ids = winners;
+        self.winner_ids = self
+            .players
+            .iter()
+            .filter_map(|p| (p.chips == max_chips).then_some(p.id))
+            .collect();
+    }
+
+    fn end_game(&mut self) {
+        self.record_winners();
 
         special::on_event(GameEvent::GameEnded, self, &mut Vec::new());
 

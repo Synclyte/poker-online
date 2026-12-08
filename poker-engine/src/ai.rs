@@ -329,6 +329,23 @@ pub(crate) struct AI {
     bluff_committed_street: Option<Round>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BettingPolicy {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub min_continue_threshold: f64,
+    pub fold_prob: f64,
+    pub effective_fold_prob: f64,
+    pub value_raise_prob: f64,
+    pub semi_bluff_prob: f64,
+    pub pure_bluff_prob: f64,
+    pub wild_raise_prob: f64,
+    pub is_royal: bool,
+    pub can_raise: bool,
+    pub call_cost: i32,
+    pub effective_blind: i32,
+    pub total_pot: i32,
+}
+
 impl AI {
     /// creates a new AI controller using a preset profile
     pub(crate) fn new(ai_type: AIType) -> Self {
@@ -371,10 +388,14 @@ impl AI {
         self.specials_used_this_turn = 0;
     }
 
-    /// selects a single action for the bot's turn
-    pub(crate) fn choose_next_action(&mut self, player_index: usize, game: &mut Game) -> Action {
-        let board = BoardTexture::analyse(&game.community, game);
-        let eval = self.evaluate_hand(player_index, game);
+    /// computes deterministic continue thresholds, fold probability, and raise/bluff probabilities
+    pub(crate) fn compute_betting_policy(
+        &self,
+        player_index: usize,
+        game: &Game,
+        eval: &HandEvaluation,
+        board: &BoardTexture,
+    ) -> BettingPolicy {
         let limits = game.player_bet_limits(player_index);
         let player = &game.players[player_index];
 
@@ -400,8 +421,8 @@ impl AI {
             0.0
         };
 
-        let is_royal =
-            eval.hand_type == HandType::RoyalFlush || (eval.is_blackjack && eval.blackjack_score == 21);
+        let is_royal = (eval.hand_type == HandType::RoyalFlush && eval.effective_strength >= 0.995)
+            || (eval.is_blackjack && eval.blackjack_score == 21);
 
         // computes continue threshold from pot odds, stack fear, and amount already sunk into pot
         const DISCIPLINE_TIGHTNESS_OFFSET: f64 = 0.55;
@@ -464,18 +485,7 @@ impl AI {
             0.0
         };
 
-        if let Some(special_action) =
-            self.choose_special_action(player_index, game, &eval, &board, fold_prob)
-        {
-            self.specials_used_this_turn = self.specials_used_this_turn.saturating_add(1);
-            return special_action;
-        }
-
-        if game.is_player_all_in(&game.players[player_index]) {
-            return Action::Call;
-        }
-
-        if call_cost > 0 && !is_royal {
+        let effective_fold_prob = if call_cost > 0 && !is_royal {
             let mut effective_fold_p = fold_prob;
 
             // bluffing bots are less likely to fold immediately to small re-raises
@@ -501,67 +511,111 @@ impl AI {
                 effective_fold_p *= (1.0 - peel_factor).clamp(0.15, 1.0);
             }
 
-            if game.ctx.rng.random_bool(effective_fold_p.clamp(0.0, 1.0)) {
-                return Action::Fold;
-            }
+            effective_fold_p.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+
+        let (value_raise_prob, semi_bluff_prob, pure_bluff_prob, wild_raise_prob) =
+            if can_raise && self.raises_this_street < self.profile.max_raises_per_street() {
+                const RERAISE_CAUTION_TAX: f64 = 0.06;
+                const VALUE_RAISE_AGGR_FLOOR: f64 = 0.25;
+                const VALUE_RAISE_AGGR_SPAN: f64 = 0.75;
+                let reraise_tax = if call_cost > 0 {
+                    RERAISE_CAUTION_TAX * (1.0 - self.profile.aggression)
+                } else {
+                    0.0
+                };
+                let p_value_raise = (soft_prob(
+                    eval.effective_strength - (self.profile.value_raise_threshold() + reraise_tax),
+                    softness,
+                ) * (VALUE_RAISE_AGGR_FLOOR + VALUE_RAISE_AGGR_SPAN * self.profile.aggression))
+                    .clamp(0.0, 1.0);
+
+                // semi-bluff with active draws on Flop and Turn
+                const SEMI_BLUFF_MIN_DRAW_BASE: f64 = 0.22;
+                const SEMI_BLUFF_BLUFF_RELIEF: f64 = 0.12;
+                const SEMI_BLUFF_AGGR_RELIEF: f64 = 0.05;
+                const SEMI_BLUFF_CAP: f64 = 0.85;
+                let min_draw =
+                    (SEMI_BLUFF_MIN_DRAW_BASE - SEMI_BLUFF_BLUFF_RELIEF * self.profile.bluff - SEMI_BLUFF_AGGR_RELIEF * self.profile.aggression)
+                        .max(0.05);
+                let max_bluff_blinds =
+                    (1.5 + 3.5 * self.profile.bluff + 1.5 * self.profile.aggression).round() as i32;
+                let p_semi_bluff = if eval.draw_equity >= min_draw && call_cost <= effective_blind * max_bluff_blinds {
+                    (self.profile.bluff * (0.55 + 0.55 * self.profile.aggression) * (0.5 + eval.draw_equity * 1.5))
+                        .clamp(0.0, SEMI_BLUFF_CAP)
+                } else {
+                    0.0
+                };
+
+                // pure bluff across all streets (including Preflop and River), scaled by board scariness & spot price
+                const PURE_BLUFF_EXPONENT: f64 = 1.4;
+                const PURE_BLUFF_FACING_BET_SCALE: f64 = 0.45;
+                const PURE_BLUFF_SCARE_BOARD_WEIGHT: f64 = 0.45;
+                const PURE_BLUFF_CAP: f64 = 0.65;
+                let max_pure_blinds = 1 + (2.0 * self.profile.bluff).round() as i32;
+                let p_pure_bluff = if call_cost <= effective_blind * max_pure_blinds {
+                    let free_spot_bonus = if call_cost == 0 { 1.0 } else { PURE_BLUFF_FACING_BET_SCALE };
+                    let scare_bonus = 1.0 + PURE_BLUFF_SCARE_BOARD_WEIGHT * board.overall_danger * self.profile.intelligence;
+                    (self.profile.bluff.powf(PURE_BLUFF_EXPONENT)
+                        * free_spot_bonus
+                        * scare_bonus
+                        * (0.35 + 0.65 * self.profile.aggression)
+                        * (0.35 + 0.65 * (1.0 - eval.effective_strength)))
+                        .clamp(0.0, PURE_BLUFF_CAP)
+                } else {
+                    0.0
+                };
+
+                let p_wild_raise = (wildcard * (0.35 + 0.45 * self.profile.aggression)).clamp(0.0, 0.5);
+                (p_value_raise, p_semi_bluff, p_pure_bluff, p_wild_raise)
+            } else {
+                (0.0, 0.0, 0.0, 0.0)
+            };
+
+        BettingPolicy {
+            min_continue_threshold,
+            fold_prob,
+            effective_fold_prob,
+            value_raise_prob,
+            semi_bluff_prob,
+            pure_bluff_prob,
+            wild_raise_prob,
+            is_royal,
+            can_raise,
+            call_cost,
+            effective_blind,
+            total_pot,
+        }
+    }
+
+    /// selects a single action for the bot's turn
+    pub(crate) fn choose_next_action(&mut self, player_index: usize, game: &mut Game) -> Action {
+        let board = BoardTexture::analyse(&game.community, game);
+        let eval = self.evaluate_hand(player_index, game);
+        let policy = self.compute_betting_policy(player_index, game, &eval, &board);
+
+        if let Some(special_action) =
+            self.choose_special_action(player_index, game, &eval, &board, policy.fold_prob)
+        {
+            self.specials_used_this_turn = self.specials_used_this_turn.saturating_add(1);
+            return special_action;
+        }
+
+        if game.is_player_all_in(&game.players[player_index]) {
+            return Action::Call;
+        }
+
+        if policy.call_cost > 0 && !policy.is_royal && game.ctx.rng.random_bool(policy.effective_fold_prob) {
+            return Action::Fold;
         }
 
         // value raise, bluffing, or wildcard raise decision
-        if can_raise && self.raises_this_street < self.profile.max_raises_per_street() {
-            const RERAISE_CAUTION_TAX: f64 = 0.06;
-            const VALUE_RAISE_AGGR_FLOOR: f64 = 0.25;
-            const VALUE_RAISE_AGGR_SPAN: f64 = 0.75;
-            let reraise_tax = if call_cost > 0 {
-                RERAISE_CAUTION_TAX * (1.0 - self.profile.aggression)
-            } else {
-                0.0
-            };
-            let p_value_raise = (soft_prob(
-                eval.effective_strength - (self.profile.value_raise_threshold() + reraise_tax),
-                softness,
-            ) * (VALUE_RAISE_AGGR_FLOOR + VALUE_RAISE_AGGR_SPAN * self.profile.aggression))
-                .clamp(0.0, 1.0);
-
-            // semi-bluff with active draws on Flop and Turn
-            const SEMI_BLUFF_MIN_DRAW_BASE: f64 = 0.22;
-            const SEMI_BLUFF_BLUFF_RELIEF: f64 = 0.12;
-            const SEMI_BLUFF_AGGR_RELIEF: f64 = 0.05;
-            const SEMI_BLUFF_CAP: f64 = 0.85;
-            let min_draw =
-                (SEMI_BLUFF_MIN_DRAW_BASE - SEMI_BLUFF_BLUFF_RELIEF * self.profile.bluff - SEMI_BLUFF_AGGR_RELIEF * self.profile.aggression)
-                    .max(0.05);
-            let max_bluff_blinds =
-                (1.5 + 3.5 * self.profile.bluff + 1.5 * self.profile.aggression).round() as i32;
-            let p_semi_bluff = if eval.draw_equity >= min_draw && call_cost <= effective_blind * max_bluff_blinds {
-                (self.profile.bluff * (0.55 + 0.55 * self.profile.aggression) * (0.5 + eval.draw_equity * 1.5))
-                    .clamp(0.0, SEMI_BLUFF_CAP)
-            } else {
-                0.0
-            };
-
-            // pure bluff across all streets (including Preflop and River), scaled by board scariness & spot price
-            const PURE_BLUFF_EXPONENT: f64 = 1.4;
-            const PURE_BLUFF_FACING_BET_SCALE: f64 = 0.45;
-            const PURE_BLUFF_SCARE_BOARD_WEIGHT: f64 = 0.45;
-            const PURE_BLUFF_CAP: f64 = 0.65;
-            let max_pure_blinds = 1 + (2.0 * self.profile.bluff).round() as i32;
-            let p_pure_bluff = if call_cost <= effective_blind * max_pure_blinds {
-                let free_spot_bonus = if call_cost == 0 { 1.0 } else { PURE_BLUFF_FACING_BET_SCALE };
-                let scare_bonus = 1.0 + PURE_BLUFF_SCARE_BOARD_WEIGHT * board.overall_danger * self.profile.intelligence;
-                (self.profile.bluff.powf(PURE_BLUFF_EXPONENT)
-                    * free_spot_bonus
-                    * scare_bonus
-                    * (0.35 + 0.65 * self.profile.aggression)
-                    * (0.35 + 0.65 * (1.0 - eval.effective_strength)))
-                    .clamp(0.0, PURE_BLUFF_CAP)
-            } else {
-                0.0
-            };
-
-            let p_wild_raise = (wildcard * (0.35 + 0.45 * self.profile.aggression)).clamp(0.0, 0.5);
-
-            let wants_value_raise = is_royal || game.ctx.rng.random_bool(p_value_raise);
-            let bluff_prob = p_semi_bluff.max(p_pure_bluff).max(p_wild_raise);
+        if policy.can_raise && self.raises_this_street < self.profile.max_raises_per_street() {
+            let limits = game.player_bet_limits(player_index);
+            let wants_value_raise = policy.is_royal || game.ctx.rng.random_bool(policy.value_raise_prob);
+            let bluff_prob = policy.semi_bluff_prob.max(policy.pure_bluff_prob).max(policy.wild_raise_prob);
             let wants_bluff = !wants_value_raise && game.ctx.rng.random_bool(bluff_prob);
 
             if wants_value_raise || wants_bluff {
@@ -570,7 +624,7 @@ impl AI {
                 const JITTER_RANDOM_SPREAD: f64 = 0.52;
                 const MIN_JITTER_MULT: f64 = 0.35;
 
-                let strength_mult = if is_royal {
+                let strength_mult = if policy.is_royal {
                     1.0
                 } else if wants_bluff {
                     0.45 + 0.45 * self.profile.bluff
@@ -578,14 +632,20 @@ impl AI {
                     0.35 + 0.70 * eval.effective_strength
                 };
                 let spread = JITTER_BASE_SPREAD + JITTER_RANDOM_SPREAD * self.profile.randomness;
-                let jitter_mult = if is_royal {
+                let jitter_mult = if policy.is_royal {
                     1.0
                 } else {
                     ((1.0 - spread) + game.ctx.rng.random::<f64>() * 2.0 * spread).max(MIN_JITTER_MULT)
                 };
-                let pot_raise =
-                    ((total_pot as f64) * strength_mult * self.profile.raise_pot_scale() * jitter_mult).round() as i32;
-                let raise_amount = pot_raise.max(effective_blind).max(limits.min_raise).min(limits.max_raise);
+                let pot_raise = ((policy.total_pot as f64)
+                    * strength_mult
+                    * self.profile.raise_pot_scale()
+                    * jitter_mult)
+                    .round() as i32;
+                let raise_amount = pot_raise
+                    .max(policy.effective_blind)
+                    .max(limits.min_raise)
+                    .min(limits.max_raise);
 
                 if raise_amount > 0
                     && (raise_amount >= limits.min_raise || raise_amount == limits.max_raise)
@@ -614,10 +674,10 @@ impl AI {
         }
 
         const DEFAULT_UNLIMITED_HANDS_REMAINING: i32 = 10;
-        let hands_remaining = if game.ctx.round_limit > 0 {
-            game.ctx.round_limit.saturating_sub(game.games_played)
-        } else {
+        let hands_remaining = if game.endless_mode || game.ctx.round_limit <= 0 {
             DEFAULT_UNLIMITED_HANDS_REMAINING
+        } else {
+            game.ctx.round_limit.saturating_sub(game.games_played)
         };
         let mut best_idx = 0usize;
         let mut best_score = f64::NEG_INFINITY;
@@ -805,6 +865,7 @@ impl AI {
         let mut made_strength = score_made_hand(&my_hand, &board, hole_cards_used);
 
         // penalise playing the board or sharing the board's primary category
+        let mut playing_board_royal = false;
         if !game.community.is_empty() && my_hand.hand_type != HandType::None {
             const PLAYING_BOARD_ROYAL_STRENGTH: f64 = 0.50;
             const PLAYING_BOARD_SCALE: f64 = 0.35;
@@ -814,6 +875,7 @@ impl AI {
             if my_hand == board_hand {
                 if my_hand.hand_type == HandType::RoyalFlush {
                     made_strength = PLAYING_BOARD_ROYAL_STRENGTH;
+                    playing_board_royal = true;
                 } else {
                     made_strength = (made_strength * PLAYING_BOARD_SCALE).min(PLAYING_BOARD_CAP);
                 }
@@ -833,14 +895,14 @@ impl AI {
 
         const DRAW_MADE_DAMPING: f64 = 0.6;
         const MAX_NON_ROYAL_STRENGTH: f64 = 0.995;
-        let mut effective = if my_hand.hand_type == HandType::RoyalFlush {
-            1.0_f64.max(made_strength)
+        let mut effective = if my_hand.hand_type == HandType::RoyalFlush && !playing_board_royal {
+            1.0
         } else {
             (made_strength + draw_equity * (1.0 - made_strength * DRAW_MADE_DAMPING) - board_penalty)
                 .clamp(0.0, MAX_NON_ROYAL_STRENGTH)
         };
 
-        if my_hand.hand_type != HandType::RoyalFlush {
+        if my_hand.hand_type != HandType::RoyalFlush || playing_board_royal {
             const MULTIWAY_STEP: f64 = 0.045;
             const MULTIWAY_CAP: f64 = 0.22;
             const BASE_VISIBLE_OPP_PENALTY: f64 = 0.62;
@@ -987,12 +1049,36 @@ impl AI {
                     let discard_score = if card == SpecialCard::Electromagnet {
                         Some(0.72)
                     } else if card.is_held() {
-                        if all_held
-                            && matches!(card.def().rarity, SpecialCardRarity::Common | SpecialCardRarity::Uncommon)
-                        {
-                            Some(0.22 + 0.15 * self.profile.aggression + 0.15 * self.profile.randomness)
-                        } else {
+                        if !all_held {
                             None
+                        } else {
+                            const UNCOMMON_HELD_DISCARD_BASE: f64 = 0.26;
+                            const RARE_HELD_DISCARD_BASE: f64 = 0.18;
+                            const LATE_SCALING_HELD_DISCARD_BONUS: f64 = 0.12;
+                            match card.def().rarity {
+                                SpecialCardRarity::Common | SpecialCardRarity::Uncommon => {
+                                    Some(UNCOMMON_HELD_DISCARD_BASE + 0.15 * self.profile.aggression + 0.15 * self.profile.randomness)
+                                }
+                                SpecialCardRarity::Rare => {
+                                    let is_late_match = !game.endless_mode
+                                        && game.ctx.round_limit > 0
+                                        && game.games_played * 4 >= game.ctx.round_limit * 3;
+                                    let late_bonus = if is_late_match
+                                        && matches!(
+                                            card,
+                                            SpecialCard::PermanentMagnet
+                                                | SpecialCard::Overdrafter
+                                                | SpecialCard::ScavengerArm
+                                        )
+                                    {
+                                        LATE_SCALING_HELD_DISCARD_BONUS
+                                    } else {
+                                        0.0
+                                    };
+                                    Some(RARE_HELD_DISCARD_BASE + late_bonus + 0.14 * self.profile.aggression + 0.14 * self.profile.randomness)
+                                }
+                                SpecialCardRarity::Legendary => None,
+                            }
                         }
                     } else if is_unsupported_or_dead {
                         Some(
@@ -1053,7 +1139,7 @@ impl AI {
 
     /// scores playing a special card in range `0.0..=1.0`. this score based on bot parameters, 
     /// changing scoring based on the bot personality
-    fn score_special_play(
+    pub(crate) fn score_special_play(
         &self,
         player_index: usize,
         slot_idx: usize,
@@ -1742,7 +1828,7 @@ fn count_hole_cards_used(hole_cards: &[ExpandedCard], hand: &Hand) -> u8 {
 /// `FourOfAKind` (`0.95..=0.97`)
 /// `StraightFlush` (`0.98..=0.99`),
 /// `RoyalFlush` (`1.00`)
-fn score_made_hand(hand: &Hand, board: &BoardTexture, hole_cards_used: u8) -> f64 {
+pub(crate) fn score_made_hand(hand: &Hand, board: &BoardTexture, hole_cards_used: u8) -> f64 {
     match hand.hand_type {
         HandType::None => 0.0,
         HandType::HighCard => {
@@ -1808,7 +1894,7 @@ fn score_made_hand(hand: &Hand, board: &BoardTexture, hole_cards_used: u8) -> f6
 }
 
 /// estimates Flop/Turn draw equity and returns any active flush draw suit
-fn compute_draw_equity(
+pub(crate) fn compute_draw_equity(
     round: Round,
     hole_cards: &[ExpandedCard],
     all_cards: &[ExpandedCard],
@@ -1957,7 +2043,7 @@ fn detect_hole_flush_suit(hole_cards: &[ExpandedCard]) -> Option<Suit> {
 }
 
 /// computes raw board danger, scaled by a bot's caution parameter
-fn compute_board_penalty(
+pub(crate) fn compute_board_penalty(
     hand: &Hand,
     board: &BoardTexture,
     hole_cards: &[ExpandedCard],
@@ -2066,7 +2152,7 @@ fn opponent_has_stronger_cards(
 }
 
 /// gets the index of the lowest value hole card 
-fn worst_hole_card_index(player: &Player, eval: &HandEvaluation) -> usize {
+pub(crate) fn worst_hole_card_index(player: &Player, eval: &HandEvaluation) -> usize {
     const JOKER_KEEP_SCORE: f64 = 100.0;
     const UNMARKED_KEEP_SCORE: f64 = -10.0;
     const FLUSH_DRAW_KEEP_BONUS: f64 = 12.0;
@@ -2097,7 +2183,7 @@ fn worst_hole_card_index(player: &Player, eval: &HandEvaluation) -> usize {
 }
 
 /// selects the best hole card to upgrade with RankBoost, prioritising potential rank pairings
-fn find_rank_boost_hole_target(player: &Player) -> Option<usize> {
+pub(crate) fn find_rank_boost_hole_target(player: &Player) -> Option<usize> {
     let mut best_idx = None;
     let mut best_priority = -1i32;
 
@@ -2124,7 +2210,7 @@ fn find_rank_boost_hole_target(player: &Player) -> Option<usize> {
 }
 
 /// selects a target for SuitMatch to maximise flush chances
-fn find_suit_match_hole_target(player: &Player, eval: &HandEvaluation) -> Option<usize> {
+pub(crate) fn find_suit_match_hole_target(player: &Player, eval: &HandEvaluation) -> Option<usize> {
     for (idx, &card) in player.cards.iter().enumerate() {
         if let ExpandedCard::PlayingCard(c) = card
             && Some(c.suit) != eval.flush_draw_suit
@@ -2141,7 +2227,7 @@ fn find_suit_match_hole_target(player: &Player, eval: &HandEvaluation) -> Option
 }
 
 /// selects the lowest impact community card index to replace with a Joker
-fn find_low_community_target(community: &[ExpandedCard], player: &Player) -> Option<usize> {
+pub(crate) fn find_low_community_target(community: &[ExpandedCard], player: &Player) -> Option<usize> {
     const CONNECT_KEEP_BONUS: i32 = 20;
 
     let mut best_idx = None;
@@ -2162,7 +2248,7 @@ fn find_low_community_target(community: &[ExpandedCard], player: &Player) -> Opt
 }
 
 /// selects the most dangerous community card index
-fn find_threatening_community_target(
+pub(crate) fn find_threatening_community_target(
     community: &[ExpandedCard],
     player: &Player,
     board: &BoardTexture,
@@ -2194,7 +2280,7 @@ fn find_threatening_community_target(
 }
 
 /// selects an unrevealed opponent (player_id, card_index) pair, weighted toward players actively betting
-fn find_reveal_target(viewer_id: usize, game: &Game) -> Option<(usize, usize)> {
+pub(crate) fn find_reveal_target(viewer_id: usize, game: &Game) -> Option<(usize, usize)> {
     const BET_THREAT_WEIGHT: i32 = 4;
 
     let mut best: Option<(i32, usize, usize)> = None;

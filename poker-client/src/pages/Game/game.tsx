@@ -36,6 +36,32 @@ import { ActiveModifiers } from '../../components/ActiveModifiers/activemodifier
 import { GameHeader } from '../../components/GameHeader/gameheader';
 import { Chat } from '../../components/Chat/chat';
 import { CardSlotBar } from '../../components/CardSlotBar/cardslotbar';
+import { getChipCounts } from './chipDistribution';
+import {
+    applyAddPot,
+    applyExternalChipDeltaToState,
+    applyIntermediateBetDelta,
+    applyStreetAdvance,
+    applySwapHandsHidden,
+    applySwapHandsRevealed,
+    applySyncModifiers,
+    applyWithdrawBetRefund,
+    buildClearedNewHandState,
+    buildShowdownFinalRevealState,
+    buildShowdownPreFlipState,
+    classifyGameUpdate,
+    collectPostShowdownGains,
+    computeBlindAmounts,
+    isActiveBettingRound,
+    mergeDisplayedModifiers,
+    resolvePlayerPlaceholders,
+    resolveSpecialPlayAction,
+    shouldResetTurnState,
+    shouldSkipDuplicateBatch,
+    updateCommunityCardsInState,
+    updatePlayerCardsInState,
+    updatePlayerInState,
+} from './gameStateTransitions';
 
 const HIDDEN_CARD: CardView = { visibility: "hidden" };
 
@@ -60,60 +86,8 @@ const OVERLAY_PHASE_CLASS: Record<SpecialUseOverlayPhase, string> = {
     dissolveFlipped: styles.animDissolveFlipped,
 };
 
-const isEndRound = (r?: string) => r === "showdown" || r === "winnerdraft";
-const isInactiveRound = (r?: string) => r === "preround" || r === "room" || r === "gameover";
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-
-const resolvePlayerPlaceholders = (text: string, playerMap: Map<number, PlayerLobbyInfo>): string =>
-    text.replace(/\[\[player:(\d+)\]\]/g, (_match, rawId) => {
-        const id = Number(rawId);
-        return playerMap.get(id)?.name || `Player ${id}`;
-    });
-
-function updatePlayerInState(
-    state: GameStateData,
-    playerId: number,
-    updater: (player: PlayerState) => PlayerState,
-): GameStateData {
-    let changed = false;
-    const players = state.players.map(player => {
-        if (player.id !== playerId) return player;
-        const updated = updater(player);
-        if (updated !== player) changed = true;
-        return updated;
-    });
-    return changed ? { ...state, players } : state;
-}
-
-function updatePlayerCardsInState(
-    state: GameStateData,
-    playerId: number,
-    field: "holeCards" | "specialCards",
-    updater: (cards: (CardView | null)[]) => (CardView | null)[],
-    deckCards?: number,
-): GameStateData {
-    const nextState = updatePlayerInState(state, playerId, player => ({
-        ...player,
-        [field]: updater(player[field]),
-    }));
-    if (deckCards !== undefined && nextState.deckCards !== deckCards) {
-        return nextState === state ? { ...state, deckCards } : { ...nextState, deckCards };
-    }
-    return nextState;
-}
-
-function updateCommunityCardsInState(
-    state: GameStateData,
-    updater: (cards: CardView[]) => CardView[],
-    deckCards?: number,
-): GameStateData {
-    const communityCards = updater(state.communityCards);
-    if (deckCards !== undefined) {
-        return { ...state, communityCards, deckCards };
-    }
-    return { ...state, communityCards };
-}
 
 const readCssVar = (name: string, fallback: number) => {
     const varName = name.startsWith("--") ? name : `--${name}`;
@@ -336,61 +310,6 @@ export function Game() {
         50: { ref: chipImage50, size: 52 },
         250: { ref: chipImage250, size: 64 },
         1000: { ref: chipImage1000, size: 80 },
-    }
-    const getChipCounts = (rawAmount: number) => {
-        const safeAmount = Math.max(0, Math.floor(rawAmount));
-        let remainingChips = safeAmount;
-
-        let thousands = Math.max(0, Math.floor((remainingChips - 10000) / Math.max(1000, 1400 - safeAmount / 250)));
-        remainingChips -= thousands * 1000;
-
-        let twoHundredFifties = Math.max(0, Math.floor((remainingChips - 1500) / Math.max(250, 320 - safeAmount / 200)));
-        remainingChips -= twoHundredFifties * 250;
-
-        let fifties = Math.max(0, Math.floor((remainingChips - 200) / Math.max(50, 70 - safeAmount / 75)));
-        remainingChips -= fifties * 50;
-
-        let twentyFives = Math.max(0, Math.floor((remainingChips - 100) / Math.max(25, 40 - safeAmount / 75)));
-        remainingChips -= twentyFives * 25;
-
-        let tens = Math.floor(remainingChips / 10);
-        remainingChips -= tens * 10;
-
-        let ones = remainingChips;
-
-        const SOFT_CAP = 170;
-        const HARD_CAP = 250;
-        const rawTotal = ones + tens + twentyFives + fifties + twoHundredFifties + thousands;
-
-        if (rawTotal > SOFT_CAP) {
-            const excess = rawTotal - SOFT_CAP;
-            const targetTotal = Math.min(
-                HARD_CAP,
-                Math.round(SOFT_CAP + (HARD_CAP - SOFT_CAP) * (excess / (excess + 300)))
-            );
-            const lowerTotal = ones + tens + twentyFives + fifties + twoHundredFifties;
-
-            if (lowerTotal < targetTotal) {
-                thousands = targetTotal - lowerTotal;
-            } else {
-                const scale = targetTotal / Math.max(1, lowerTotal);
-                ones = Math.floor(ones * scale);
-                tens = Math.floor(tens * scale);
-                twentyFives = Math.floor(twentyFives * scale);
-                fifties = Math.floor(fifties * scale);
-                twoHundredFifties = Math.floor(twoHundredFifties * scale);
-                thousands = Math.max(0, targetTotal - (ones + tens + twentyFives + fifties + twoHundredFifties));
-            }
-        }
-
-        return {
-            1: ones,
-            10: tens,
-            25: twentyFives,
-            50: fifties,
-            250: twoHundredFifties,
-            1000: thousands,
-        };
     }
     const loadImg = (ref: React.RefObject<HTMLImageElement | null>, src: string) => {
         const img = new Image();
@@ -696,12 +615,7 @@ export function Game() {
 
     const applyExternalChipDelta = (playerId: number, delta: number) => {
         if (delta === 0) return;
-        patchCurrentState(prev =>
-            updatePlayerInState(prev, playerId, p => ({
-                ...p,
-                chips: Math.max(0, p.chips + delta),
-            }))
-        );
+        patchCurrentState(prev => applyExternalChipDeltaToState(prev, playerId, delta));
     };
 
     // used for multi-event chains - updates the intermediate values such that animations appear to modify
@@ -712,38 +626,9 @@ export function Game() {
         targetRoundBet?: number,
         targetTotalBet?: number,
     ) => {
-        patchCurrentState(prev => {
-            let nextHighestBet = prev.highestBet || 0;
-            let changed = false;
-            const players = prev.players.map(p => {
-                if (p.id !== playerId) return p;
-                changed = true;
-                const nextRoundBet = targetRoundBet !== undefined
-                    ? targetRoundBet
-                    : playerChipDelta < 0
-                        ? (p.roundBet || 0) - playerChipDelta
-                        : p.roundBet;
-                const nextTotalBet = targetTotalBet !== undefined
-                    ? targetTotalBet
-                    : playerChipDelta < 0
-                        ? (p.totalBet || 0) - playerChipDelta
-                        : p.totalBet;
-                nextHighestBet = Math.max(nextHighestBet, nextRoundBet || 0);
-                return {
-                    ...p,
-                    chips: p.chips + playerChipDelta,
-                    roundBet: nextRoundBet,
-                    totalBet: nextTotalBet,
-                };
-            });
-            if (!changed) return prev;
-            return {
-                ...prev,
-                overallSum: Math.max(prev.overallSum - playerChipDelta, 0),
-                highestBet: nextHighestBet,
-                players,
-            };
-        });
+        patchCurrentState(prev =>
+            applyIntermediateBetDelta(prev, playerId, playerChipDelta, targetRoundBet, targetTotalBet)
+        );
     };
 
     const resolveTargetElement = async (refKey: string, selectorFallback?: string): Promise<HTMLDivElement | null> => {
@@ -1125,71 +1010,16 @@ export function Game() {
         allBatchEvents?: MoveEvent[];
         deckCardsDealtInBatch: number;
     }) => {
-        const current = gameStateRef.current;
-        const baseState = current ?? nextState;
-        const batchEvents = allBatchEvents ?? remainingEvents;
-
-        const wasInActiveStreet = previousState ? ["preflop", "flop", "turn", "river"].includes(previousState.roundName ?? "") : false;
-        const hasNewPlaySpecial = remainingEvents.some(
-            ev => ev.action.type === "action" && ev.action.action.type === "playSpecial"
-        );
-        const carryOverModifiers = isNewGame
-            ? []
-            : !hasNewPlaySpecial
-                ? nextState.modifiers
-                : (baseState.modifiers ?? []).filter((mod: WireActiveModifierView) => !mod.clearsOnHandEnd);
-        const dealtHolePlayerIds = new Set(
-            remainingEvents
-                .filter(ev => ev.action.type === "dealHole" && ev.actorId !== null)
-                .map(ev => ev.actorId as number)
-        );
-        const clearedState: GameStateData = {
-            ...baseState,
-            roundName: "preflop",
-            gamesPlayed: nextState.gamesPlayed ?? (isNewGame ? 0 : baseState.gamesPlayed),
-            winningHandType: "",
-            pots: [],
-            roundBetSum: 0,
-            communityCards: [],
-            overallSum: 0,
-            highestBet: 0,
-            winnerDraftOptions: null,
-            winnerDraftPendingPlayers: [],
-            modifiers: carryOverModifiers,
-            deckCards: (nextState.deckCards ?? 52) + deckCardsDealtInBatch,
-            players: nextState.players.map(nextP => {
-                const prevP = current?.players.find(p => p.id === nextP.id);
-                let startingHandChips: number;
-                if (isNewGame) {
-                    startingHandChips = configRef.current?.startingChips ?? Math.max(nextP.chips + nextP.totalBet, 1000);
-                } else if (prevP) {
-                    startingHandChips = wasInActiveStreet ? prevP.chips + (prevP.totalBet || 0) : prevP.chips;
-                } else {
-                    const chipDeltaInBatch = batchEvents.reduce((sum, ev) => {
-                        if (ev.actorId !== nextP.id) return sum;
-                        if (ev.action.type === "gainChips") return sum + ev.action.amount;
-                        if (ev.action.type === "loseChips") return sum - ev.action.amount;
-                        return sum;
-                    }, 0);
-                    startingHandChips = Math.max(0, nextP.chips + nextP.totalBet - chipDeltaInBatch);
-                }
-                return {
-                    ...nextP,
-                    chips: startingHandChips,
-                    holeCards: [],
-                    specialCards: isNewGame ? [] : [...(prevP?.specialCards ?? [])],
-                    specialCardLimit: isNewGame
-                        ? (configRef.current?.specialCardLimit ?? nextP.specialCardLimit)
-                        : (prevP?.specialCardLimit ?? nextP.specialCardLimit),
-                    handType: '',
-                    totalBet: 0,
-                    roundBet: 0,
-                    isTurn: false,
-                    acted: false,
-                    folded: dealtHolePlayerIds.has(nextP.id) ? false : (isNewGame ? false : nextP.folded),
-                };
-            }),
-        };
+        const clearedState = buildClearedNewHandState({
+            currentState: gameStateRef.current,
+            previousState,
+            nextState,
+            isNewGame,
+            remainingEvents,
+            allBatchEvents: allBatchEvents ?? remainingEvents,
+            deckCardsDealtInBatch,
+            config: configRef.current,
+        });
 
         applyState(clearedState);
         await nextFrame();
@@ -1311,16 +1141,7 @@ export function Game() {
                             trackedBets.set(actorId, 0);
                             const delay = spawnChipStream("pot", `player-${actorId}`, refund);
                             await wait(delay + timing.betChipAdded);
-                            patchCurrentState(prev => ({
-                                ...prev,
-                                overallSum: Math.max(0, prev.overallSum - refund),
-                                roundBetSum: Math.max(0, prev.roundBetSum - refund),
-                                players: prev.players.map(p =>
-                                    p.id === actorId
-                                        ? { ...p, chips: p.chips + refund, roundBet: 0, totalBet: 0 }
-                                        : p
-                                ),
-                            }));
+                            patchCurrentState(prev => applyWithdrawBetRefund(prev, actorId, refund));
                         }
                     }
                 }
@@ -1496,32 +1317,7 @@ export function Game() {
             case "dealCommunity": {
                 const dealStreet = event.action.street;
                 if (isNaturalStreetDeal) {
-                    patchCurrentState(prev => {
-                        const nextStreetMap: Record<string, GameStateData["roundName"]> = {
-                            preflop: "flop",
-                            flop: "turn",
-                            turn: "river",
-                        };
-                        const nextRoundName = dealStreet ?? nextStreetMap[prev.roundName] ?? prev.roundName;
-                        const sweptPots = prev.roundBetSum > 0
-                            ? (prev.pots.length > 0
-                                ? prev.pots.map((amt, idx) => (idx === prev.pots.length - 1 ? amt + prev.roundBetSum : amt))
-                                : [prev.roundBetSum])
-                            : prev.pots;
-                        return {
-                            ...prev,
-                            roundName: nextRoundName,
-                            pots: sweptPots,
-                            roundBetSum: 0,
-                            highestBet: 0,
-                            players: prev.players.map(p => ({
-                                ...p,
-                                roundBet: 0,
-                                acted: false,
-                                isTurn: false,
-                            })),
-                        };
-                    });
+                    patchCurrentState(prev => applyStreetAdvance(prev, dealStreet));
                     await nextFrame();
                 }
 
@@ -1755,21 +1551,9 @@ export function Game() {
                         await wait(timing.flip);
                     }
 
-                    const hideVisible = (cards: (CardView | null)[]): (CardView | null)[] =>
-                        cards.map(c =>
-                            c?.visibility === "visible"
-                                ? ({ ...c, visibility: "hidden" } as CardView)
-                                : c
-                        );
-
-                    patchCurrentState(prev => ({
-                        ...prev,
-                        players: prev.players.map(p => {
-                            if (p.id === actorId) return { ...p, holeCards: hideVisible(nextActor.holeCards) };
-                            if (p.id === targetPlayerId) return { ...p, holeCards: hideVisible(nextTarget.holeCards) };
-                            return p;
-                        }),
-                    }));
+                    patchCurrentState(prev =>
+                        applySwapHandsHidden(prev, actorId, targetPlayerId, nextActor.holeCards, nextTarget.holeCards)
+                    );
                     await nextFrame();
                     await nextFrame();
 
@@ -1803,14 +1587,9 @@ export function Game() {
                         await wait(timing.flip);
                     }
 
-                    patchCurrentState(prev => ({
-                        ...prev,
-                        players: prev.players.map(p => {
-                            if (p.id === actorId) return { ...p, holeCards: [...nextActor.holeCards] };
-                            if (p.id === targetPlayerId) return { ...p, holeCards: [...nextTarget.holeCards] };
-                            return p;
-                        }),
-                    }));
+                    patchCurrentState(prev =>
+                        applySwapHandsRevealed(prev, actorId, targetPlayerId, nextActor.holeCards, nextTarget.holeCards)
+                    );
                     await nextFrame();
                 } finally {
                     for (const el of touchedTargets) {
@@ -1903,13 +1682,7 @@ export function Game() {
 
             case "syncModifiers": {
                 const publicModifiers = event.action.modifiers;
-                patchCurrentState(prev => ({
-                    ...prev,
-                    modifiers: [
-                        ...publicModifiers,
-                        ...(prev.modifiers ?? []).filter(m => m.isHeld || m.isPersonal),
-                    ],
-                }));
+                patchCurrentState(prev => applySyncModifiers(prev, publicModifiers));
                 await nextFrame();
                 return;
             }
@@ -1917,13 +1690,7 @@ export function Game() {
             case "addPot": {
                 if (event.action.amount > 0) {
                     const bonus = event.action.amount;
-                    patchCurrentState(prev => ({
-                        ...prev,
-                        pots: prev.pots.length > 0
-                            ? prev.pots.map((amt, idx) => (idx === 0 ? amt + bonus : amt))
-                            : [bonus],
-                        overallSum: prev.overallSum + bonus,
-                    }));
+                    patchCurrentState(prev => applyAddPot(prev, bonus));
                     await nextFrame();
                 }
                 return;
@@ -1978,60 +1745,20 @@ export function Game() {
 
                 const { events, nextState } = update;
                 const previousState = gameStateRef.current;
-                const hasDealHoleEvent = events.some(ev => ev.action.type === "dealHole");
+                const {
+                    shouldApplyImmediately,
+                    isNewGame,
+                    enteredPreflop,
+                    enteredShowdown,
+                    preHandEvents,
+                    remainingEvents,
+                    deckCardsDealtInBatch,
+                } = classifyGameUpdate(previousState, nextState, events);
 
-                if (
-                    (!previousState && (!hasDealHoleEvent || isInactiveRound(nextState.roundName))) ||
-                    (nextState.roundName === "preround" && events.length === 0)
-                ) {
+                if (shouldApplyImmediately) {
                     applyState(nextState);
                     await nextFrame();
                     continue;
-                }
-
-                const isNewGame = Boolean(
-                    (!previousState && hasDealHoleEvent && (nextState.gamesPlayed ?? 0) <= 1) ||
-                    (previousState && (
-                        previousState.roundName === "gameover" ||
-                        previousState.roundName === "room" ||
-                        (typeof nextState.gamesPlayed === "number" &&
-                            typeof previousState.gamesPlayed === "number" &&
-                            nextState.gamesPlayed < previousState.gamesPlayed)
-                    ))
-                );
-                const advancedHand = Boolean(
-                    previousState &&
-                    typeof nextState.gamesPlayed === "number" &&
-                    typeof previousState.gamesPlayed === "number" &&
-                    nextState.gamesPlayed > previousState.gamesPlayed
-                );
-                const startedNewHand = Boolean(
-                    (!previousState && hasDealHoleEvent && !isInactiveRound(nextState.roundName)) ||
-                    (previousState &&
-                        !isInactiveRound(nextState.roundName) && (
-                            isNewGame ||
-                            advancedHand ||
-                            isInactiveRound(previousState.roundName) ||
-                            isEndRound(previousState.roundName) ||
-                            (nextState.roundName === "preflop" && previousState.roundName !== "preflop")
-                        ) && (
-                            nextState.roundName === "preflop" || hasDealHoleEvent
-                        ))
-                );
-                const enteredPreflop = startedNewHand;
-                const enteredShowdown = isEndRound(nextState.roundName) && (startedNewHand || !isEndRound(previousState?.roundName));
-
-                const firstDealHoleIdx = enteredPreflop
-                    ? events.findIndex(ev => ev.action.type === "dealHole")
-                    : -1;
-                const preHandEvents = firstDealHoleIdx > 0 ? events.slice(0, firstDealHoleIdx) : [];
-                const remainingEvents = firstDealHoleIdx > 0 ? events.slice(firstDealHoleIdx) : events;
-
-                let deckCardsDealtInBatch = 0;
-                for (const ev of events) {
-                    if (ev.action.type === "dealHole" || ev.action.type === "dealCommunity") {
-                        deckCardsDealtInBatch += ev.action.count;
-                    }
                 }
 
                 if (enteredPreflop) {
@@ -2045,34 +1772,11 @@ export function Game() {
                     });
                 }
 
-                const blindAmounts = new Map<number, number>();
-                if (enteredPreflop) {
-                    for (const player of nextState.players) {
-                        const postBlindBets = remainingEvents.reduce((sum, ev) => (
-                            ev.action.type === "action" &&
-                            ev.actorId === player.id &&
-                            (ev.action.betDelta ?? 0) > 0
-                                ? sum + (ev.action.betDelta ?? 0)
-                                : sum
-                        ), 0);
-                        const blindAmount = Math.max(0, player.totalBet - postBlindBets);
-                        blindAmounts.set(player.id, blindAmount);
-                    }
-                }
+                const blindAmounts = enteredPreflop
+                    ? computeBlindAmounts(nextState, remainingEvents)
+                    : new Map<number, number>();
 
-                const postShowdownGains = remainingEvents.filter(
-                    (ev): ev is MoveEvent & { action: { type: "gainChips"; amount: number; afterShowdown?: boolean } } =>
-                        ev.action.type === "gainChips" && Boolean(ev.action.afterShowdown) && ev.actorId !== null
-                );
-                const afterShowdownGainByPlayer = new Map<number, number>();
-                for (const ev of postShowdownGains) {
-                    if (ev.actorId !== null && ev.action.amount > 0) {
-                        afterShowdownGainByPlayer.set(
-                            ev.actorId,
-                            (afterShowdownGainByPlayer.get(ev.actorId) ?? 0) + ev.action.amount
-                        );
-                    }
-                }
+                const { postShowdownGains, afterShowdownGainByPlayer } = collectPostShowdownGains(remainingEvents);
 
                 if (enteredPreflop) {
                     for (const ev of preHandEvents) {
@@ -2147,27 +1851,7 @@ export function Game() {
 
                     // first, card ranks/suits are given values (while not updating anything else), so cards can flip correctly
                     const currentState = postEventsState;
-                    const preFlipState: GameStateData = {
-                        ...nextState,
-                        overallSum: currentState.overallSum,
-                        pots: currentState.pots,
-                        players: nextState.players.map(nextPlayer => {
-                            const currPlayer = currentState.players.find(p => p.id === nextPlayer.id);
-
-                            return {
-                                ...nextPlayer,
-                                chips: currPlayer?.chips ?? nextPlayer.chips,
-                                holeCards: nextPlayer.holeCards.map((nextCard, cardIndex) => {
-                                    const prevCard = currPlayer?.holeCards[cardIndex];
-                                    const wasVisible = prevCard?.visibility === "visible";
-                                    if (nextCard?.visibility === "visible" && !wasVisible) {
-                                        return { ...nextCard, visibility: "hidden" as const };
-                                    }
-                                    return prevCard ?? nextCard;
-                                }),
-                            };
-                        }),
-                    };
+                    const preFlipState = buildShowdownPreFlipState(currentState, nextState);
 
                     applyState(preFlipState);
                     await nextFrame();
@@ -2205,19 +1889,7 @@ export function Game() {
                     }
 
                     // finalize state with visibility "visible" to lock cards face-up
-                    const finalRevealState: GameStateData = {
-                        ...nextState,
-                        overallSum: postEventsState.overallSum,
-                        pots: postEventsState.pots,
-                        players: nextState.players.map(nextPlayer => {
-                            const postEventsPlayer = postEventsState.players.find(p => p.id === nextPlayer.id);
-
-                            return {
-                                ...nextPlayer,
-                                chips: postEventsPlayer?.chips ?? nextPlayer.chips,
-                            };
-                        }),
-                    };
+                    const finalRevealState = buildShowdownFinalRevealState(postEventsState, nextState);
 
                     applyState(finalRevealState);
                     await nextFrame();
@@ -2245,8 +1917,7 @@ export function Game() {
             } else {
                 const currentTurnPlayer = gameStateRef.current?.players.find(p => p.isTurn);
                 const currentRound = gameStateRef.current?.roundName;
-                const isRoundActive = currentRound && currentRound !== "room" && currentRound !== "preround" && currentRound !== "winnerdraft" && currentRound !== "showdown" && currentRound !== "gameover";
-                if (currentTurnPlayer && currentTurnPlayer.id === myIdRef.current && isRoundActive) {
+                if (currentTurnPlayer && currentTurnPlayer.id === myIdRef.current && isActiveBettingRound(currentRound)) {
                     socket?.emit("clientReady");
                 } else if (currentRound === "winnerdraft") {
                     socket?.emit("draftReady");
@@ -2284,27 +1955,27 @@ export function Game() {
         const handleGameUpdate = (data: unknown) => {
             const response = (typeof data === "string" ? JSON.parse(data) : data) as MoveResult;
 
-            if (typeof response?.batchId === "number") {
-                if (lastProcessedBatchIdRef.current !== null && response.batchId <= lastProcessedBatchIdRef.current) {
-                    return;
-                }
-                lastProcessedBatchIdRef.current = response.batchId;
+            const batchCheck = shouldSkipDuplicateBatch(response?.batchId, lastProcessedBatchIdRef.current);
+            if (batchCheck.skip) {
+                return;
             }
+            lastProcessedBatchIdRef.current = batchCheck.nextLastBatchId;
 
             if (response?.gameState) {
-                const nextTurnPlayer = response.gameState.players.find(p => p.isTurn);
-                const nextTurnId = nextTurnPlayer?.id ?? null;
-                const nextRound = response.gameState.roundName;
-                const nextGamesPlayed = response.gameState.gamesPlayed ?? null;
+                const reset = shouldResetTurnState(
+                    {
+                        turnId: activeTurnPlayerIdRef.current,
+                        roundName: roundNameRef.current,
+                        gamesPlayed: gamesPlayedRef.current,
+                    },
+                    response.gameState,
+                );
 
-                if (
-                    nextTurnId !== activeTurnPlayerIdRef.current ||
-                    nextRound !== roundNameRef.current ||
-                    nextGamesPlayed !== gamesPlayedRef.current
-                ) {
-                    activeTurnPlayerIdRef.current = nextTurnId;
-                    roundNameRef.current = nextRound;
-                    gamesPlayedRef.current = nextGamesPlayed;
+                if (reset.changed) {
+                    const nextRound = reset.nextRound;
+                    activeTurnPlayerIdRef.current = reset.nextTurnId;
+                    roundNameRef.current = reset.nextRound;
+                    gamesPlayedRef.current = reset.nextGamesPlayed;
                     turnDeadlineRef.current = null;
                     setTurnTimeRemaining(null);
                     setTurnStateTick(t => t + 1);
@@ -2399,6 +2070,11 @@ export function Game() {
         socket.emit("startGame");
     }, [socket, isHost]);
 
+    const continueEndless = useCallback(() => {
+        if (!socket || !isHost) return;
+        socket.emit("continueEndless");
+    }, [socket, isHost]);
+
     const voteNextRound = useCallback(() => {
         if (!socket) return;
         socket.emit("voteNextRound");
@@ -2459,76 +2135,23 @@ export function Game() {
     const playSelectedSpecialCard = useCallback(() => {
         if (!socket || !selectedSpecialCardValue || !selectedSpecialInfo) return;
 
-        if (selectedSpecialInfo.isHeld && !selectedSpecialInfo.isUsableHeld) return;
-        let targetId: number | undefined;
-        let cardIndex: number | undefined;
-
-        switch (selectedSpecialInfo.target) {
-            case "none":
-                break;
-
-            case "opponentPlayer":
-                if (selectedSpecialTarget == null) {
-                    showToast("Select an opponent.", "warning");
-                    return;
-                }
-
-                targetId = selectedSpecialTarget;
-                break;
-
-            case "selfCard":
-                if (myId == null || selectedTargetCardIndex == null) {
-                    showToast("Select one of your hole cards.", "warning");
-                    return;
-                }
-
-                targetId = myId;
-                cardIndex = selectedTargetCardIndex;
-                break;
-
-            case "selfOrCommunityCard":
-                if (selectedTargetCardIndex == null) {
-                    showToast("Select one of your hole cards or a community card.", "warning");
-                    return;
-                }
-
-                targetId = selectedSpecialTarget === myId && myId != null ? myId : undefined;
-                cardIndex = selectedTargetCardIndex;
-                break;
-
-            case "opponentCard":
-                if (
-                    selectedSpecialTarget == null ||
-                    selectedTargetCardIndex == null
-                ) {
-                    showToast("Select an opponent hole card.", "warning");
-                    return;
-                }
-
-                targetId = selectedSpecialTarget;
-                cardIndex = selectedTargetCardIndex;
-                break;
-
-            case "communityCard":
-                if (selectedTargetCardIndex == null) {
-                    showToast("Select a community card.", "warning");
-                    return;
-                }
-
-                cardIndex = selectedTargetCardIndex;
-                break;
+        const resolved = resolveSpecialPlayAction({
+            cardValue: selectedSpecialCardValue,
+            info: selectedSpecialInfo,
+            myId,
+            selectedSlotIndex: selectedSpecialCardIndex,
+            selectedTargetPlayerId: selectedSpecialTarget,
+            selectedTargetCardIndex,
+        });
+        if (!resolved.ok) {
+            if (resolved.warning) {
+                showToast(resolved.warning, "warning");
+            }
+            return;
         }
 
         lastPlayedSpecialSlotIndexRef.current = selectedSpecialCardIndex;
-
-        sendPlayerMove({
-            type: "playSpecial",
-            card: selectedSpecialCardValue,
-            ...(targetId !== undefined ? { targetId } : {}),
-            ...(cardIndex !== undefined ? { cardIndex } : {}),
-            ...(selectedSpecialCardIndex !== null ? { slotIndex: selectedSpecialCardIndex } : {}),
-        });
-
+        sendPlayerMove(resolved.action);
         cancelSelectedSpecialCard();
     }, [
         socket,
@@ -2613,42 +2236,7 @@ export function Game() {
     const showTurnTimerOverlay = isMyTurn && turnTimeRemaining !== null && turnTimeRemaining <= 5 && turnTimeRemaining > 0;
 
     useEffect(() => {
-        setDisplayedModifiers(prev => {
-            const activeMap = new Map(activeModifiers.map(m => [m.id, m]));
-            const merged: (ActiveModifierInfo & { isRemoving?: boolean })[] = [];
-
-            for (const p of prev) {
-                if (activeMap.has(p.id)) {
-                    merged.push(activeMap.get(p.id)!);
-                    activeMap.delete(p.id);
-                } else if (p.isRemoving) {
-                    merged.push(p);
-                } else {
-                    merged.push({ ...p, isRemoving: true });
-                }
-            }
-            for (const newMod of activeMap.values()) {
-                merged.push(newMod);
-            }
-            if (
-                merged.length === prev.length &&
-                merged.every((m, idx) => {
-                    const old = prev[idx];
-                    return (
-                        m.id === old.id &&
-                        m.name === old.name &&
-                        m.description === old.description &&
-                        m.duration === old.duration &&
-                        m.imgSrc === old.imgSrc &&
-                        m.isHeld === old.isHeld &&
-                        Boolean(m.isRemoving) === Boolean(old.isRemoving)
-                    );
-                })
-            ) {
-                return prev;
-            }
-            return merged;
-        });
+        setDisplayedModifiers(prev => mergeDisplayedModifiers(prev, activeModifiers));
     }, [activeModifiers]);
 
     useEffect(() => {
@@ -2827,6 +2415,7 @@ export function Game() {
                 lobbyPlayers={lobbyPlayers}
                 boxBorderColour={boxBorderColour}
                 startNextRound={startNextRound}
+                continueEndless={continueEndless}
                 backToRoom={backToRoom}
             />
 

@@ -5,12 +5,39 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
+import {
+    buildPlayerList,
+    checkLocalConsoleAllowed,
+    clampValue,
+    computeAnimationBudgetMs,
+    computeNextRoundVotePayload,
+    DRAFT_TIMEOUT_MS,
+    getCompleteConfig,
+    isError,
+    isValidPlayerActionPayload,
+    normalizeEngineConfig,
+    sanitizeAndValidatePlayerName,
+    viewableEvents,
+    type AIType,
+    type ChatMessage,
+    type ConsoleCommandResult,
+    type ErrorResponse,
+    type GameAPIInstance,
+    type GameConfig,
+    type MoveEvent,
+    type MoveResult,
+    type Player,
+    type RoomData,
+    type RoomDraftTimer,
+    type RoomTurnTimer,
+    type SessionData,
+} from './serverLogic.js';
 
 const require = createRequire(import.meta.url);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-let GameAPI: any;
+let GameAPI: GameAPIInstance;
 let getSpecialCardCatalog: (() => string) | undefined;
 let specialCardCatalog: unknown[] = [];
 let absolutePkgPath = '';
@@ -35,7 +62,28 @@ try {
     }
 } catch (err) { }
 
-type GameAPI = any;
+export interface CreatePokerServerOptions {
+    disconnectGraceMs?: number | undefined;
+    earlyLeaveTimeoutMs?: number | undefined;
+    playerLeaveTimeoutMs?: number | undefined;
+    draftTimeoutMs?: number | undefined;
+    turnTimeoutMsOverride?: number | undefined;
+    animationBudgetMsOverride?: number | undefined;
+    rngSeed?: (() => number) | undefined;
+    quiet?: boolean | undefined;
+}
+
+export function createPokerServer(options: CreatePokerServerOptions = {}) {
+const disconnectGraceMs = options.disconnectGraceMs ?? 3000;
+const earlyLeaveTimeout = options.earlyLeaveTimeoutMs ?? 5000;
+const playerLeaveTimeout = options.playerLeaveTimeoutMs ?? 2 * 60 * 1000;
+const draftTimeoutMs = options.draftTimeoutMs ?? DRAFT_TIMEOUT_MS;
+const getTurnTimeoutMs = (room: RoomData) => options.turnTimeoutMsOverride ?? room.config.turnTimeout * 1000;
+const getAnimationBudgetMs = (eventCount = 0) => options.animationBudgetMsOverride ?? computeAnimationBudgetMs(eventCount);
+const getRngSeed = options.rngSeed ?? (() => Date.now());
+const log = (...args: unknown[]) => {
+    if (!options.quiet) console.log(...args);
+};
 
 const app = express();
 app.set('trust proxy', 1);
@@ -53,7 +101,7 @@ const publicPath = fs.existsSync(path.join(__dirname, 'public'))
         ? path.join(__dirname, '../public')
         : path.join(__dirname, '../poker-client/dist');
 
-console.log(`Serving frontend from: ${publicPath} (exists: ${fs.existsSync(publicPath)})`);
+log(`Serving frontend from: ${publicPath} (exists: ${fs.existsSync(publicPath)})`);
 
 if (fs.existsSync(publicPath)) {
     app.use(express.static(publicPath));
@@ -66,176 +114,15 @@ if (fs.existsSync(publicPath)) {
     });
 }
 
-interface GameConfig {
-    maxPlayers: number;
-    blindSize: number;
-    minRaise: number;
-    startingChips: number;
-    specialCardLimit: number;
-    deckType: string;
-    turnTimeout: number;
-    isPrivate: boolean;
-    roundLimit: number;
-    maxBetMultiplier: number;
-}
-
-interface EngineConfig {
-    players: ConfigPlayer[];
-    rngSeed: number;
-    blindSize: number;
-    minRaise: number;
-    startingChips: number;
-    specialCardLimit: number;
-    deckType: string;
-    maxPlayers: number;
-    roundLimit: number;
-    maxBetMultiplier: number;
-}
-
-interface Player {
-    id: number;
-    name: string;
-    isHost: boolean;
-    isBot: boolean;
-    botType?: string;
-}
-
-type PlayerAction =
-    | { type: "raise"; amount: number }
-    | { type: "fold" }
-    | { type: "call" }
-    | { type: "timeout" }
-    | {
-        type: "playSpecial";
-        card: string;
-        targetId?: number;
-        cardIndex?: number;
-        slotIndex?: number;
-    }
-    | {
-        type: "discardSpecial";
-        cardIndex: number;
-    };
-
-function isValidPlayerActionPayload(data: unknown): data is PlayerAction {
-    return typeof data === "object" && data !== null && !Array.isArray(data)
-        && typeof (data as { type?: unknown }).type === "string";
-}
-
-interface MoveEvent {
-    actorId: number | null;
-    private: boolean;
-    action: unknown;
-}
-
-interface ErrorResponse {
-    responseType: "warning" | "error";
-    message: string;
-}
-
-interface MoveResult {
-    events: MoveEvent[],
-    gameState: unknown,
-}
-
-type ConfigPlayer =
-    | { type: "human"; id: number }
-    | { type: "bot"; id: number; aiType: AIType };
-
-type AIType = "Risky" | "Safe" | "Smart" | "Random";
-
-interface ChatMessage {
-    id: string;
-    senderId: number | null;
-    senderName: string;
-    text: string;
-    timestamp: number;
-    isSystem?: boolean;
-    isError?: boolean;
-}
-
-interface ConsoleCommandResult {
-    ok: boolean;
-    message: string;
-    events: MoveEvent[];
-}
-
-interface RoomData {
-    game: GameAPI;
-    config: GameConfig;
-    players: Player[];
-    activeConnections: number;
-    roomHostSession: string;
-    sessionTokens: string[];
-    roomId: string;
-    chatMessages: ChatMessage[];
-    nextRoundVotes: Set<number>;
-    roomCloseTimer?: NodeJS.Timeout | undefined;
-    updateSeq: number;
-    pendingStartReplay?: {
-        batchId: number;
-        events: MoveEvent[];
-    } | undefined;
-}
-
-interface SessionData {
-    roomId: string;
-    playerId: number;
-    socketId: string;
-    reconnectTimer?: NodeJS.Timeout | undefined;
-    disconnectTimer?: NodeJS.Timeout | undefined;
-}
-
-const playerLeaveTimeout = 2 * 60 * 1000;
-const earlyLeaveTimeout = 5000;
 const roomMap = new Map<string, RoomData>();
 const sessionMap = new Map<string, SessionData>();
 const socketSessionMap = new Map<string, string>();
 const timers = new Map<string, NodeJS.Timeout>();
-
-interface RoomTurnTimer {
-    turnPlayerId: number;
-    turnSeq: number;
-    status: "waiting" | "running";
-    safetyTimer?: NodeJS.Timeout | undefined;
-    timeoutTimer?: NodeJS.Timeout | undefined;
-    deadline?: number | undefined;
-    limit: number;
-}
-
 const roomTurnTimers = new Map<string, RoomTurnTimer>();
-const BASE_ANIMATION_BUDGET_MS = 4000;
-const PER_EVENT_ANIMATION_BUDGET_MS = 750;
-const MAX_TOTAL_ANIMATION_BUDGET_MS = 16000;
-
-function computeAnimationBudgetMs(eventCount = 0): number {
-    return Math.min(
-        MAX_TOTAL_ANIMATION_BUDGET_MS,
-        BASE_ANIMATION_BUDGET_MS + Math.max(0, eventCount) * PER_EVENT_ANIMATION_BUDGET_MS
-    );
-}
-
-interface RoomDraftTimer {
-    status: "waiting" | "running";
-    safetyTimer?: NodeJS.Timeout | undefined;
-    timeoutTimer?: NodeJS.Timeout | undefined;
-    deadline?: number | undefined;
-    limit: number;
-}
-
 const roomDraftTimers = new Map<string, RoomDraftTimer>();
-const DRAFT_TIMEOUT_MS = 10000;
 
 function generateSessionToken() {
     return Math.random().toString(36).substring(2, 8) + Date.now().toString(36);
-}
-
-const clamp = (value: number, min: number, max: number) => {
-    return Math.min(Math.max(value, min), max);
-}
-
-const isError = (value: ErrorResponse | MoveResult): value is ErrorResponse => {
-    return "responseType" in value
 }
 
 /**
@@ -262,25 +149,6 @@ function withGameContext(
     callback(room, session, sessionToken);
 }
 
-function sanitizeAndValidatePlayerName(inputName: string): string | null {
-    if (typeof inputName !== "string") return null;
-
-    for (let i = 0; i < inputName.length; i++) {
-        const code = inputName.charCodeAt(i);
-        if (code < 32 || code > 255 || code === 127) {
-            return null;
-        }
-    }
-
-    const sanitized = inputName.trim().replace(/ +/g, ' ');
-
-    if (sanitized.length < 3 || sanitized.length > 12) {
-        return null;
-    }
-
-    return sanitized;
-}
-
 /**
  * Handles modification to connection count and associated cleanup 
  */
@@ -295,51 +163,13 @@ function adjustConnections(room: RoomData, amount: number) {
     }
 }
 
-// internal mapping to ensure excessive/unrealistic configurations are rejected
-type ConfigDict = { [key: string]: [number, number]; }
-const configBounds: ConfigDict = {
-    "maxPlayers": [2, 8],
-    "turnTimeout": [10, 120],
-    "blindSize": [0, 200],
-    "minRaise": [1, 200],
-    "startingChips": [100, 10000],
-    "specialCardLimit": [0, 10],
-    "roundLimit": [1, 100],
-    "maxBetMultiplier": [5, 55],
-}
-
-const clampValue = (value: any, boundName: string) => {
-    if (typeof value !== "number" || isNaN(value)) return undefined;
-    const bounds = configBounds[boundName];
-    if (!bounds) return value;
-    return clamp(value, bounds[0], bounds[1]);
-}
-
 /**
  * Updates the Rust game config by synchronising it with the existing room config
  */
 function updateGameConfig(room: RoomData) {
     if (room.game.get_round() !== "room" && room.game.get_round() !== "gameover") return;
 
-    const blindSize = clampValue(room.config.blindSize, "blindSize") ?? room.config.blindSize;
-    const minRaise = clampValue(room.config.minRaise, "minRaise") ?? room.config.minRaise;
-    const startingChips = clampValue(room.config.startingChips, "startingChips") ?? room.config.startingChips;
-    const rawMaxBetMultiplier = clampValue(room.config.maxBetMultiplier, "maxBetMultiplier") ?? room.config.maxBetMultiplier;
-    const maxBetBound = configBounds["maxBetMultiplier"]?.[1] ?? 55;
-    const maxBetMultiplier = (rawMaxBetMultiplier >= maxBetBound || rawMaxBetMultiplier === 0) ? 0 : rawMaxBetMultiplier;
-
-    const newConfig: EngineConfig = {
-        players: buildPlayerList(room),
-        rngSeed: Date.now(),
-        blindSize,
-        minRaise,
-        startingChips,
-        specialCardLimit: room.config.specialCardLimit,
-        deckType: room.config.deckType,
-        maxPlayers: room.config.maxPlayers,
-        roundLimit: room.config.roundLimit,
-        maxBetMultiplier,
-    }
+    const newConfig = normalizeEngineConfig(room.config, buildPlayerList(room.players), getRngSeed());
 
     try {
         const rawResponse = room.game.update_config(JSON.stringify(newConfig));
@@ -360,7 +190,7 @@ function clearRoomDraftTimer(roomId: string) {
     }
 }
 
-function startDraftTransition(roomId: string, game: GameAPI, eventCount = 0) {
+function startDraftTransition(roomId: string, game: GameAPIInstance, eventCount = 0) {
     clearRoomDraftTimer(roomId);
 
     if (game.get_round() !== "winnerdraft") {
@@ -369,17 +199,17 @@ function startDraftTransition(roomId: string, game: GameAPI, eventCount = 0) {
 
     const draftTimer: RoomDraftTimer = {
         status: "waiting",
-        limit: DRAFT_TIMEOUT_MS,
+        limit: draftTimeoutMs,
     };
 
     draftTimer.safetyTimer = setTimeout(() => {
         startDraftCountdown(roomId, game);
-    }, computeAnimationBudgetMs(eventCount));
+    }, getAnimationBudgetMs(eventCount));
 
     roomDraftTimers.set(roomId, draftTimer);
 }
 
-function startDraftCountdown(roomId: string, game: GameAPI) {
+function startDraftCountdown(roomId: string, game: GameAPIInstance) {
     const timer = roomDraftTimers.get(roomId);
     if (!timer || timer.status !== "waiting") {
         return;
@@ -410,7 +240,7 @@ function startDraftCountdown(roomId: string, game: GameAPI) {
     });
 }
 
-function executeDraftTimeout(roomId: string, game: GameAPI) {
+function executeDraftTimeout(roomId: string, game: GameAPIInstance) {
     clearRoomDraftTimer(roomId);
 
     try {
@@ -448,7 +278,7 @@ function clearRoomTurnTimer(roomId: string) {
 /**
  * Initiates the turn transition. Starts a safety ceiling timer waiting for clientReady.
  */
-function startTurnTransition(roomId: string, game: GameAPI, limit: number, eventCount = 0) {
+function startTurnTransition(roomId: string, game: GameAPIInstance, limit: number, eventCount = 0) {
     clearRoomTurnTimer(roomId);
 
     try {
@@ -474,7 +304,7 @@ function startTurnTransition(roomId: string, game: GameAPI, limit: number, event
 
         roomTimer.safetyTimer = setTimeout(() => {
             startTurnCountdown(roomId, game, turnSeq);
-        }, computeAnimationBudgetMs(eventCount));
+        }, getAnimationBudgetMs(eventCount));
 
         roomTurnTimers.set(roomId, roomTimer);
     } catch (err) {
@@ -485,7 +315,7 @@ function startTurnTransition(roomId: string, game: GameAPI, limit: number, event
 /**
  * Starts the authoritative turn countdown once clientReady is received or safety ceiling fires.
  */
-function startTurnCountdown(roomId: string, game: GameAPI, turnSeq: number) {
+function startTurnCountdown(roomId: string, game: GameAPIInstance, turnSeq: number) {
     const timer = roomTurnTimers.get(roomId);
     if (!timer || timer.turnSeq !== turnSeq || timer.status !== "waiting") {
         return;
@@ -518,7 +348,7 @@ function startTurnCountdown(roomId: string, game: GameAPI, turnSeq: number) {
     });
 }
 
-function executeTurnTimeout(roomId: string, game: GameAPI, turnSeq: number) {
+function executeTurnTimeout(roomId: string, game: GameAPIInstance, turnSeq: number) {
     const timer = roomTurnTimers.get(roomId);
     if (!timer || timer.turnSeq !== turnSeq) {
         return;
@@ -578,7 +408,7 @@ function handleRoomRemoval(roomId: string) {
                 clearRoomDraftTimer(roomId);
             }
         }, closeTime);
-        console.log(`Room ${roomId} flagged for removal in ${(closeTime / 1000).toFixed(1)} seconds`);
+        log(`Room ${roomId} flagged for removal in ${(closeTime / 1000).toFixed(1)} seconds`);
     }
 }
 
@@ -618,33 +448,8 @@ function broadcastLobbyUpdate(room: RoomData) {
     });
 }
 
-function getActiveHumanIds(room: RoomData): Set<number> {
-    const activeIds = new Set<number>();
-    for (const token of room.sessionTokens) {
-        const session = sessionMap.get(token);
-        if (!session) continue;
-        const player = room.players.find(p => p.id === session.playerId);
-        if (player && !player.isBot) {
-            activeIds.add(player.id);
-        }
-    }
-    return activeIds;
-}
-
 function getNextRoundVotePayload(room: RoomData) {
-    const activeHumanIds = getActiveHumanIds(room);
-    for (const voterId of Array.from(room.nextRoundVotes)) {
-        if (!activeHumanIds.has(voterId)) {
-            room.nextRoundVotes.delete(voterId);
-        }
-    }
-    const totalHumans = activeHumanIds.size;
-    const required = Math.floor(totalHumans / 2) + 1;
-    return {
-        votedPlayerIds: Array.from(room.nextRoundVotes),
-        required,
-        totalHumans,
-    };
+    return computeNextRoundVotePayload(room, sessionMap);
 }
 
 function broadcastNextRoundVotes(room: RoomData) {
@@ -681,7 +486,7 @@ function startNextHandForRoom(room: RoomData, errorSocket?: Socket): boolean {
         events: startResult.events ?? [],
     };
     broadcastLobbyUpdate(room);
-    startTurnTransition(room.roomId, room.game, room.config.turnTimeout * 1000, startResult.events?.length ?? 0);
+    startTurnTransition(room.roomId, room.game, getTurnTimeoutMs(room), startResult.events?.length ?? 0);
     startDraftTransition(room.roomId, room.game, startResult.events?.length ?? 0);
     return true;
 }
@@ -732,61 +537,13 @@ function broadcastGameState(room: RoomData, events: MoveEvent[] = []) {
     }
 }
 
-const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
-const LOOPBACK_IPS = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
-const PROXY_HEADERS = [
-    "x-forwarded-for",
-    "x-forwarded-host",
-    "x-forwarded-proto",
-    "x-real-ip",
-    "cf-connecting-ip",
-];
-
-function extractHostname(hostHeader: string): string {
-    const trimmed = hostHeader.trim().toLowerCase();
-    if (trimmed.startsWith("[")) {
-        const closeIdx = trimmed.indexOf("]");
-        return closeIdx !== -1 ? trimmed.slice(0, closeIdx + 1) : trimmed;
-    }
-    return trimmed.split(":")[0] || "";
-}
-
 function isLocalConsoleAllowed(socket: Socket): boolean {
-    if (process.env.NODE_ENV === "production") {
-        return false;
-    }
-
-    const headers = socket.handshake.headers;
-    for (const proxyHeader of PROXY_HEADERS) {
-        if (headers[proxyHeader]) {
-            return false;
-        }
-    }
-
-    const remoteAddr = ((socket.conn as { remoteAddress?: string } | undefined)?.remoteAddress || socket.handshake.address || "")
-        .trim()
-        .toLowerCase();
-    if (!LOOPBACK_IPS.has(remoteAddr)) {
-        return false;
-    }
-
-    const hostHeader = typeof headers.host === "string" ? extractHostname(headers.host) : "";
-    if (!LOOPBACK_HOSTS.has(hostHeader)) {
-        return false;
-    }
-
-    if (typeof headers.origin === "string" && headers.origin.trim() !== "") {
-        try {
-            const originHostname = new URL(headers.origin).hostname.toLowerCase();
-            if (!LOOPBACK_HOSTS.has(originHostname)) {
-                return false;
-            }
-        } catch {
-            return false;
-        }
-    }
-
-    return true;
+    const remoteAddress = (socket.conn as { remoteAddress?: string } | undefined)?.remoteAddress || socket.handshake.address;
+    return checkLocalConsoleAllowed({
+        nodeEnv: process.env.NODE_ENV,
+        headers: socket.handshake.headers,
+        remoteAddress,
+    });
 }
 
 function sendPrivateSystemChat(socket: Socket, text: string, isError = false) {
@@ -847,7 +604,7 @@ function handleConsoleCommand(socket: Socket, room: RoomData, session: SessionDa
         if (!activeRounds.includes(nextRound)) {
             clearRoomTurnTimer(room.roomId);
         } else {
-            startTurnTransition(room.roomId, room.game, room.config.turnTimeout * 1000, cmdEventCount);
+            startTurnTransition(room.roomId, room.game, getTurnTimeoutMs(room), cmdEventCount);
         }
 
         if (nextRound !== "winnerdraft") {
@@ -855,45 +612,6 @@ function handleConsoleCommand(socket: Socket, room: RoomData, session: SessionDa
         } else {
             startDraftTransition(room.roomId, room.game, cmdEventCount);
         }
-    }
-}
-
-function viewableEvents(viewerId: number, events: MoveEvent[] = []): MoveEvent[] {
-    return events.filter(
-        (event) => !event.private || event.actorId === viewerId,
-    );
-}
-
-function buildPlayerList(room: RoomData): ConfigPlayer[] {
-    return room.players.map((player) => {
-        if (player.isBot) {
-            return { type: "bot", id: player.id, aiType: player.botType as AIType || "Smart" };
-        } else {
-            return { type: "human", id: player.id };
-        }
-    });
-}
-
-function getCompleteConfig(config: any): GameConfig | undefined {
-    try {
-        const parsedConfig = typeof config === "string" ? JSON.parse(config) : config;
-
-        const gameConfig: GameConfig = {
-            maxPlayers: parsedConfig.maxPlayers ?? 4,
-            blindSize: typeof parsedConfig.blindSize === "number" ? parsedConfig.blindSize : 20,
-            minRaise: parsedConfig.minRaise ?? 10,
-            startingChips: parsedConfig.startingChips ?? 1000,
-            specialCardLimit: typeof parsedConfig.specialCardLimit === "number" ? parsedConfig.specialCardLimit : 5,
-            deckType: parsedConfig.deckType ?? "standard",
-            turnTimeout: parsedConfig.turnTimeout ?? 40,
-            isPrivate: parsedConfig.isPrivate ?? false,
-            roundLimit: parsedConfig.roundLimit ?? 30,
-            maxBetMultiplier: typeof parsedConfig.maxBetMultiplier === "number" ? parsedConfig.maxBetMultiplier : 15,
-        };
-
-        return gameConfig;
-    } catch (e) {
-        return undefined;
     }
 }
 
@@ -910,6 +628,7 @@ io.on("connection", (socket: Socket) => {
 
             // replaces player with bot and notifies room on player disconnect
             session.disconnectTimer = setTimeout(() => {
+                session.disconnectTimer = undefined;
                 try {
                     const currentRound = room.game.get_round();
 
@@ -944,7 +663,8 @@ io.on("connection", (socket: Socket) => {
                     reconcileNextRoundVotes(room);
 
                     const closeTime = (currentRound === "room") ? earlyLeaveTimeout : playerLeaveTimeout;
-                    setTimeout(() => {
+                    session.reconnectTimer = setTimeout(() => {
+                        session.reconnectTimer = undefined;
                         room.game.queue_remove_player(session.playerId);
                         sessionMap.delete(sessionToken);
                     }, closeTime);
@@ -954,7 +674,7 @@ io.on("connection", (socket: Socket) => {
                     return;
                 }
                 // disconnect buffered to ensure minor connection drops do not cause disconnect
-            }, 3000);
+            }, disconnectGraceMs);
 
             socketSessionMap.delete(socket.id);
         });
@@ -1006,7 +726,7 @@ io.on("connection", (socket: Socket) => {
             socket.join(roomId);
             socket.emit("gameCreated", { roomId, sessionToken });
             broadcastLobbyUpdate(room);
-            console.log(`Created game, id: ${roomId}`);
+            log(`Created game, id: ${roomId}`);
         } catch (error) {
             roomMap.delete(roomId);
             socketSessionMap.delete(socket.id);
@@ -1197,60 +917,14 @@ io.on("connection", (socket: Socket) => {
         const humanCount = room.players.filter(p => !p.isBot).length;
         if (humanCount >= room.config.maxPlayers) return socket.emit("error", "Lobby is full");
 
+        let replacedBot: { index: number; player: Player } | null = null;
         if (room.players.length >= room.config.maxPlayers) {
             const replacedIndex = room.players.map(p => p.isBot).lastIndexOf(true);
-            if (replacedIndex !== -1) {
-                const replacedBot = room.players[replacedIndex];
-                if (!replacedBot) return;
-
-                room.players.splice(replacedIndex, 1);
-                try {
-                    const oldPlayers = room.players;
-                    const oldActiveConnections = room.activeConnections;
-
-                    try {
-                        const replacedIndex = room.players.map((p) => p.isBot).lastIndexOf(true);
-
-                        if (replacedIndex !== -1) room.players = room.players.filter((_, index) => index !== replacedIndex);
-                        const newId = room.players.length > 0 ? Math.max(...room.players.map((p) => p.id)) + 1 : 0;
-
-                        room.players = [
-                            ...room.players,
-                            {
-                                id: newId,
-                                name: `Player ${newId}`,
-                                isHost: humanCount === 0,
-                                isBot: false,
-                            },
-                        ];
-
-                        updateGameConfig(room);
-                        adjustConnections(room, 1);
-
-                        const sessionToken = generateSessionToken();
-                        socketSessionMap.set(socket.id, sessionToken);
-                        sessionMap.set(sessionToken, { roomId, playerId: newId, socketId: socket.id });
-
-                        room.sessionTokens.push(sessionToken);
-                        socket.join(roomId);
-                        socket.emit("joinSuccess", { roomId, sessionToken });
-                        broadcastLobbyUpdate(room);
-        reconcileNextRoundVotes(room);
-                    } catch (error) {
-                        room.players = oldPlayers;
-                        room.activeConnections = oldActiveConnections;
-
-                        try {
-                            updateGameConfig(room);
-                        } catch (restoreError) {
-                            console.error("Failed to restore game after join failure", restoreError);
-                        }
-
-                        console.error("Join configuration failed", { roomId, error });
-                        socket.emit("error", "Failed to communicate join with server");
-                    }
-                } catch (e) { }
-            }
+            if (replacedIndex === -1) return socket.emit("error", "Lobby is full");
+            const bot = room.players[replacedIndex];
+            if (!bot) return socket.emit("error", "Lobby is full");
+            replacedBot = { index: replacedIndex, player: bot };
+            room.players.splice(replacedIndex, 1);
         }
 
         adjustConnections(room, 1);
@@ -1268,6 +942,9 @@ io.on("connection", (socket: Socket) => {
         } catch (e) {
             adjustConnections(room, -1);
             room.players.pop();
+            if (replacedBot) {
+                room.players.splice(replacedBot.index, 0, replacedBot.player);
+            }
             return socket.emit("error", "Failed to communicate join with server");
         }
 
@@ -1423,7 +1100,9 @@ io.on("connection", (socket: Socket) => {
         if (session.disconnectTimer) {
             clearTimeout(session.disconnectTimer);
             session.disconnectTimer = undefined;
-            room.sessionTokens.push(sessionToken);
+            if (!room.sessionTokens.includes(sessionToken)) {
+                room.sessionTokens.push(sessionToken);
+            }
         } else {
             try {
                 let response = JSON.parse(room.game.toggle_id_with_bot(session.playerId, false)) as MoveResult | ErrorResponse;
@@ -1431,6 +1110,10 @@ io.on("connection", (socket: Socket) => {
                 if (isError(response)) {
                     socket.emit(response.responseType, response.message);
                     return;
+                }
+
+                if (!room.sessionTokens.includes(sessionToken)) {
+                    room.sessionTokens.push(sessionToken);
                 }
 
                 broadcastGameState(room, response.events);
@@ -1487,6 +1170,38 @@ io.on("connection", (socket: Socket) => {
         });
     });
 
+    socket.on("continueEndless", () => {
+        withGameContext(socket, true, (room) => {
+            try {
+                clearRoomDraftTimer(room.roomId);
+                room.nextRoundVotes.clear();
+
+                const endlessResult = JSON.parse(room.game.continue_endless()) as MoveResult | ErrorResponse;
+                if (isError(endlessResult)) {
+                    socket.emit(endlessResult.responseType, endlessResult.message);
+                    return;
+                }
+
+                broadcastNextRoundVotes(room);
+                broadcastGameState(room, endlessResult.events);
+                room.pendingStartReplay = {
+                    batchId: room.updateSeq,
+                    events: endlessResult.events ?? [],
+                };
+                broadcastLobbyUpdate(room);
+                startTurnTransition(
+                    room.roomId,
+                    room.game,
+                    getTurnTimeoutMs(room),
+                    endlessResult.events?.length ?? 0
+                );
+                startDraftTransition(room.roomId, room.game, endlessResult.events?.length ?? 0);
+            } catch (e) {
+                io.to(room.roomId).emit("error", "Failed to continue in endless mode");
+            }
+        });
+    });
+
     socket.on("voteNextRound", () => {
         withGameContext(socket, false, (room, session) => {
             try {
@@ -1527,7 +1242,7 @@ io.on("connection", (socket: Socket) => {
                 startTurnTransition(
                     room.roomId,
                     room.game,
-                    room.config.turnTimeout * 1000,
+                    getTurnTimeoutMs(room),
                     moveEventCount
                 );
                 startDraftTransition(room.roomId, room.game, moveEventCount);
@@ -1617,9 +1332,82 @@ io.on("connection", (socket: Socket) => {
     });
 });
 
-const PORT = Number(process.env.PORT || 3000);
-const HOST = process.env.HOST || '0.0.0.0';
+const close = async (): Promise<void> => {
+    for (const room of roomMap.values()) {
+        if (room.roomCloseTimer) {
+            clearTimeout(room.roomCloseTimer);
+            room.roomCloseTimer = undefined;
+        }
+        clearRoomTurnTimer(room.roomId);
+        clearRoomDraftTimer(room.roomId);
+    }
+    for (const session of sessionMap.values()) {
+        if (session.disconnectTimer) {
+            clearTimeout(session.disconnectTimer);
+            session.disconnectTimer = undefined;
+        }
+        if (session.reconnectTimer) {
+            clearTimeout(session.reconnectTimer);
+            session.reconnectTimer = undefined;
+        }
+    }
+    for (const timer of timers.values()) {
+        clearTimeout(timer);
+    }
+    timers.clear();
+    for (const roomId of Array.from(roomTurnTimers.keys())) {
+        clearRoomTurnTimer(roomId);
+    }
+    for (const roomId of Array.from(roomDraftTimers.keys())) {
+        clearRoomDraftTimer(roomId);
+    }
+    roomMap.clear();
+    sessionMap.clear();
+    socketSessionMap.clear();
 
-httpServer.listen(PORT, HOST, () => {
-    console.log(`Poker started on ${HOST}:${PORT}`);
-});
+    io.disconnectSockets(true);
+    await new Promise<void>((resolve) => {
+        io.close(() => resolve());
+    });
+    if (httpServer.listening) {
+        await new Promise<void>((resolve) => {
+            httpServer.close(() => resolve());
+        });
+    }
+};
+
+return {
+    app,
+    httpServer,
+    io,
+    close,
+    getState: () => ({
+        roomMap,
+        sessionMap,
+        socketSessionMap,
+        roomTurnTimers,
+        roomDraftTimers,
+    }),
+};
+}
+
+const normalizePath = (p: string) => {
+    const resolved = path.resolve(p);
+    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+};
+
+const isDirectRun =
+    !process.env.VITEST && (
+        (process.argv[1] !== undefined && normalizePath(process.argv[1]) === normalizePath(__filename)) ||
+        (process.env.pm_exec_path !== undefined && normalizePath(process.env.pm_exec_path) === normalizePath(__filename))
+    );
+
+if (isDirectRun) {
+    const server = createPokerServer();
+    const PORT = Number(process.env.PORT || 3000);
+    const HOST = process.env.HOST || '0.0.0.0';
+
+    server.httpServer.listen(PORT, HOST, () => {
+        console.log(`Poker started on ${HOST}:${PORT}`);
+    });
+}

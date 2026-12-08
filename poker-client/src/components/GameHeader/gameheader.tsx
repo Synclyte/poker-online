@@ -1,6 +1,7 @@
 import React from 'react';
 import styles from '../../pages/Game/game.module.css';
 import { GameConfig, GameStateData } from '../../pages/Game/game.types';
+import { computeDisplayedHands } from '../../pages/Game/gameStateTransitions';
 
 interface GameHeaderProps {
     roomId: string | undefined;
@@ -15,6 +16,8 @@ export const GameHeader: React.FC<GameHeaderProps> = React.memo(({
     config,
     turnTimeRemaining,
 }) => {
+    const displayedHands = computeDisplayedHands(gameState);
+
     return (
         <div className={styles.tableHeader}>
             <div className={styles.headerRoomCode}>Room Code: <strong>{roomId?.toUpperCase() ?? "---"}</strong></div>
@@ -34,8 +37,8 @@ export const GameHeader: React.FC<GameHeaderProps> = React.memo(({
                 {config?.roundLimit !== undefined && config.roundLimit > 0 && (
                     <div className={styles.headerHandsBlock}>
                         <span>Hands Played:</span>
-                        <strong className={config.roundLimit - (gameState?.gamesPlayed ?? 0) <= 5 ? styles.seatTimerLow : ""}>
-                            {gameState?.gamesPlayed ?? 0}/{config.roundLimit}
+                        <strong className={config.roundLimit - displayedHands <= 5 ? styles.seatTimerLow : ""}>
+                            {displayedHands}/{config.roundLimit}
                         </strong>
                     </div>
                 )}

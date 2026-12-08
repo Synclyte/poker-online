@@ -1,4 +1,4 @@
-import React from 'react';
+import type React from 'react';
 
 export type SpecialCardRarity = "common" | "uncommon" | "rare" | "legendary";
 
@@ -154,6 +154,8 @@ export interface GameStateData {
     players: PlayerState[];
     modifiers: WireActiveModifierView[];
     gamesPlayed?: number;
+    isEndless?: boolean;
+    canContinueEndless?: boolean;
     maxBet?: number | null;
     winnerDraftOptions?: WinnerDraftOption[] | null;
     winnerDraftPendingPlayers?: number[];

@@ -7,6 +7,12 @@
     "poker-server"
   ],
   "scripts": {
+    "test:engine": "cargo test --manifest-path poker-engine/Cargo.toml",
+    "test:client": "npm --prefix poker-client test",
+    "test:server": "npm --prefix poker-server test",
+    "test": "npm run test:engine && npm run test:client && npm run test:server",
+    "coverage:engine": "cargo llvm-cov --manifest-path poker-engine/Cargo.toml --ignore-filename-regex \"src[/\\\\]tests\" --fail-under-regions 85 --summary-only",
+    "coverage:server": "npm --prefix poker-server run coverage",
     "build:engine": "cd poker-engine && wasm-pack build --target nodejs --out-dir ../poker-server/pkg",
     "dev:server": "cd poker-server && npx tsx watch --include ./pkg/poker_engine.js server.ts",
     "dev:client": "cd poker-client && npm run dev"
