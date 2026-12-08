@@ -69,6 +69,7 @@ export interface CreatePokerServerOptions {
     draftTimeoutMs?: number | undefined;
     turnTimeoutMsOverride?: number | undefined;
     animationBudgetMsOverride?: number | undefined;
+    generateRoomId?: (() => string) | undefined;
     rngSeed?: (() => number) | undefined;
     quiet?: boolean | undefined;
 }
@@ -121,8 +122,34 @@ const timers = new Map<string, NodeJS.Timeout>();
 const roomTurnTimers = new Map<string, RoomTurnTimer>();
 const roomDraftTimers = new Map<string, RoomDraftTimer>();
 
+const nextRoomId = options.generateRoomId ?? (() => {
+    const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
+    let id = "";
+    for (let i = 0; i < 3; i += 1) {
+        id += alphabet[Math.floor(Math.random() * alphabet.length)] ?? "a";
+    }
+    return id;
+});
+
+function generateUniqueRoomId(): string {
+    let roomId = nextRoomId();
+    let attempts = 0;
+    while ((!roomId || roomMap.has(roomId)) && attempts < 1000) {
+        roomId = nextRoomId();
+        attempts += 1;
+    }
+    if (!roomId || roomMap.has(roomId)) {
+        throw new Error("Failed to allocate unique room ID");
+    }
+    return roomId;
+}
+
 function generateSessionToken() {
-    return Math.random().toString(36).substring(2, 8) + Date.now().toString(36);
+    let token = Math.random().toString(36).substring(2, 8) + Date.now().toString(36);
+    while (sessionMap.has(token)) {
+        token = Math.random().toString(36).substring(2, 8) + Date.now().toString(36);
+    }
+    return token;
 }
 
 /**
@@ -683,7 +710,12 @@ io.on("connection", (socket: Socket) => {
     socket.on("createGame", (configStr: string) => {
         const parsedConfig = getCompleteConfig(configStr);
         if (!parsedConfig) return socket.emit("error", "Failed to create game - could not parse config");
-        const roomId = Math.random().toString(36).substring(2, 5);
+        let roomId: string;
+        try {
+            roomId = generateUniqueRoomId();
+        } catch {
+            return socket.emit("error", "Failed to create game - no available room ID");
+        }
         const sessionToken = generateSessionToken();
 
         let initialName = "Player 0";

@@ -7,6 +7,7 @@ export interface CreatePokerServerOptions {
     draftTimeoutMs?: number | undefined;
     turnTimeoutMsOverride?: number | undefined;
     animationBudgetMsOverride?: number | undefined;
+    generateRoomId?: (() => string) | undefined;
     rngSeed?: (() => number) | undefined;
     quiet?: boolean | undefined;
 }
