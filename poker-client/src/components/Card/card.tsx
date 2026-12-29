@@ -14,6 +14,10 @@ export function getSpecialCardImageUrl(iconKey: string): string {
     return getAssetUrl(`/src/assets/special/special_${iconKey}.png`);
 }
 
+export function getSpecialRarityPipUrl(rarity: SpecialCardRarity): string {
+    return getAssetUrl(`/src/assets/special/${rarity}_pip.png`);
+}
+
 const rarityDisplay: Record<SpecialCardRarity, { label: string; className: string }> = {
     common: { label: "Common", className: styles.rarityCommon },
     uncommon: { label: "Uncommon", className: styles.rarityUncommon },
@@ -23,18 +27,28 @@ const rarityDisplay: Record<SpecialCardRarity, { label: string; className: strin
 
 export const SpecialCardMeta: React.FC<{ info: SpecialCardInfo }> = React.memo(({ info }) => {
     const rarity = rarityDisplay[info.rarity] ?? rarityDisplay.common;
+    const typeLabel = info.isHeld ? (info.isUsableHeld ? "Active Held" : "Held") : "Consumable";
     return (
-        <span className={`${styles.specialCardMeta} ${rarity.className}`}>
-            {rarity.label}
+        <span className={styles.specialCardMeta}>
+            <span className={rarity.className}>{rarity.label}</span>
+            <span className={styles.specialMetaSep}>·</span>
+            <span className={styles.specialMetaType}>{typeLabel}</span>
+            {info.tags?.map(tag => (
+                <React.Fragment key={tag}>
+                    <span className={styles.specialMetaSep}>·</span>
+                    <span className={styles.specialMetaTag}>{tag}</span>
+                </React.Fragment>
+            ))}
         </span>
     );
 });
 
 export function getSpecialCardInfo(
     cardStr: string,
-    descriptionOverride?: string
+    descriptionOverride?: string,
+    advancedDescriptionOverride?: string
 ): SpecialCardInfo {
-    return buildSpecialCardInfo(cardStr, descriptionOverride, getSpecialCardImageUrl);
+    return buildSpecialCardInfo(cardStr, descriptionOverride, getSpecialCardImageUrl, advancedDescriptionOverride);
 }
 
 function areCardViewsEqual(a: CardView | null, b: CardView | null): boolean {
@@ -45,7 +59,9 @@ function areCardViewsEqual(a: CardView | null, b: CardView | null): boolean {
     const bVal = "value" in b ? b.value : undefined;
     const aDesc = "description" in a ? a.description : undefined;
     const bDesc = "description" in b ? b.description : undefined;
-    return aVal === bVal && aDesc === bDesc;
+    const aAdv = "advancedDescription" in a ? a.advancedDescription : undefined;
+    const bAdv = "advancedDescription" in b ? b.advancedDescription : undefined;
+    return aVal === bVal && aDesc === bDesc && aAdv === bAdv;
 }
 
 export interface CardProps {
@@ -129,6 +145,7 @@ export const CardFaces: React.FC<CardFacesProps> = React.memo(({ card, cardType 
     const playingInfo = cardValue && cardType === "playing" ? parseCardString(cardValue) : null;
     const specialInfo = cardValue && cardType === "special" ? getSpecialCardInfo(cardValue) : null;
     const specialSmallMark = cardType === "special" ? getAssetUrl("/src/assets/special/specialsmall.png") : "";
+    const rarityPipSrc = specialInfo ? getSpecialRarityPipUrl(specialInfo.rarity) : "";
     const isJoker = cardType === "playing" && cardValue && cardValue.startsWith("*");
 
     return (
@@ -154,15 +171,13 @@ export const CardFaces: React.FC<CardFacesProps> = React.memo(({ card, cardType 
             >
                 {cardType === "special" && (
                     <>
-                        <img style={{ top: 1, left: 1 }} className={styles.specialMark} src={specialSmallMark} alt="" draggable={false} />
-                        <img style={{ top: 1, right: 1 }} className={styles.specialMark} src={specialSmallMark} alt="" draggable={false} />
+                        <img style={{ top: 1, left: 0, right: 0 }} className={styles.specialRarityPip} src={rarityPipSrc} alt="" draggable={false} />
                         {specialInfo?.imgSrc ? (
                             <img src={specialInfo.imgSrc} alt={specialInfo.label} className={styles.specialImage} draggable={false} />
                         ) : (
                             <span className={styles.specialFallbackLabel}>{specialInfo?.label ?? "Special"}</span>
                         )}
-                        <img style={{ bottom: 1, left: 1 }} className={styles.specialMark} src={specialSmallMark} alt="" draggable={false} />
-                        <img style={{ bottom: 1, right: 1 }} className={styles.specialMark} src={specialSmallMark} alt="" draggable={false} />
+                        <img style={{ bottom: 1, left: 0, right: 0 }} className={styles.specialRarityPip} src={rarityPipSrc} alt="" draggable={false} />
                     </>
                 )}
 

@@ -578,23 +578,37 @@
     pointer-events: none;
 }
 
-.specialSelectionText {
+.tooltipAnchor {
     position: absolute;
-    bottom: calc(100% + 12px);
     left: 50%;
-    transform: translateX(-50%);
-    background: rgb(20, 20, 26);
-    border: 2px solid var(--input-focus-colour);
-    padding: 8px 12px;
-    font-size: 1.5rem;
-    font-family: 'Jersey 10', cursive;
-    color: var(--input-focus-colour);
-    box-shadow: 4px 4px 0px var(--box-shadow-colour);
+    transform: translateX(calc(-50% + var(--tooltip-shift-x, 0px)));
     pointer-events: none;
     z-index: 60;
     width: max-content;
+}
+
+.tooltipAnchorHand {
+    bottom: calc(100% + 12px);
+}
+
+.tooltipAnchorDraft {
+    bottom: calc(100% + 10px);
+}
+
+.specialSelectionText {
+    position: relative;
+    background: rgb(20, 20, 26);
+    border: 2px solid #8c92a4;
+    padding: 8px 12px;
+    font-size: 1.5rem;
+    font-family: 'Jersey 10', sans-serif;
+    color: #e4e6ef;
+    box-shadow: 4px 4px 0px var(--box-shadow-colour);
+    box-sizing: border-box;
+    pointer-events: none;
+    width: max-content;
     min-width: 140px;
-    max-width: 240px;
+    max-width: 90vw;
     white-space: normal;
     word-break: normal;
     overflow-wrap: break-word;
@@ -604,7 +618,6 @@
     align-items: center;
     gap: 4px;
     opacity: 0;
-    transition: opacity 0.2s ease, transform 0.2s ease;
 }
 
 .specialSelectionText.active,
@@ -612,27 +625,214 @@
     opacity: 1;
 }
 
+.referencedCardTooltip {
+    width: 100%;
+    box-sizing: border-box;
+    background: rgb(20, 20, 26);
+    border: 2px solid #8c92a4;
+    padding: 8px 12px;
+    font-size: 1.5rem;
+    font-family: 'Jersey 10', sans-serif;
+    color: #e4e6ef;
+    box-shadow: 4px 4px 0px var(--box-shadow-colour);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 4px;
+}
+
+.tooltipCommon {
+    border-color: #8c92a4;
+}
+
+.tooltipUncommon {
+    border-color: #31b160;
+}
+
+.tooltipRare {
+    border-color: #658bfc;
+}
+
+.tooltipLegendary {
+    border-color: var(--special-colour);
+    box-shadow: inset 0 0 0 2px #290d3f, 4px 4px 0px var(--box-shadow-colour);
+}
+
+.specialSelectionTitle {
+    color: #f4f4f8;
+    font-size: 1.5rem;
+    line-height: 1.1;
+    text-shadow: 2px 2px 0px rgba(0, 0, 0, 0.75);
+}
+
 .specialSelectionDesc {
     font-size: 1.2rem;
-    opacity: 0.85;
-    white-space: normal;
-    line-height: 1.15;
+    color: #e4e6ef;
+    white-space: pre-line;
+    line-height: 1.2;
     text-align: center;
+    max-width: 212px;
+}
+
+.tooltipExpanded {
+    padding: 8px 12px;
+}
+
+.tooltipExpanded .specialSelectionDesc {
+    max-width: min(332px, calc(85vw - 28px));
+}
+
+.descVal {
+    color: #ffd86b;
+}
+
+.descNeg {
+    color: #ff7b7b;
+}
+
+.descKw {
+    color: #88d4f7;
+    text-decoration: underline dotted rgba(136, 212, 247, 0.75);
+    text-underline-offset: 2px;
+    text-decoration-thickness: 2px;
+}
+
+.descCard {
+    color: #ffd86b;
+    text-decoration: underline dotted rgba(255, 216, 107, 0.75);
+    text-underline-offset: 2px;
+    text-decoration-thickness: 2px;
+}
+
+.descSuit {
+    display: inline;
+    white-space: nowrap;
+}
+
+.descSuitRed {
+    color: #ff7b7b;
+}
+
+.descSuitBlack {
+    color: #e4e6ef;
+}
+
+.inlineSuitIcon {
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    margin-right: 4px;
+    vertical-align: -2px;
+    object-fit: contain;
+    image-rendering: pixelated;
+}
+
+.descSuitBlack .inlineSuitIcon {
+    filter: invert(0.88);
+}
+
+.descSuitRed .inlineSuitIcon {
+    filter: brightness(1.15);
+}
+
+.glossaryStack {
+    position: absolute;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 360px;
+    width: max-content;
+    max-width: 90vw;
+    pointer-events: none;
+    z-index: 61;
+}
+
+.glossaryRight {
+    left: calc(100% + 8px);
+    bottom: 0;
+}
+
+.glossaryLeft {
+    right: calc(100% + 8px);
+    bottom: 0;
+}
+
+.glossaryStacked {
+    position: static;
+    min-width: 0;
+    width: 100%;
+    max-width: min(360px, 85vw);
+    margin-top: 8px;
+}
+
+.glossaryCard {
+    width: 100%;
+    box-sizing: border-box;
+    background: rgb(20, 20, 26);
+    border: 2px solid #88d4f7;
+    padding: 8px 12px;
+    font-size: 1.5rem;
+    font-family: 'Jersey 10', sans-serif;
+    color: #e4e6ef;
+    box-shadow: 4px 4px 0px var(--box-shadow-colour);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 4px;
+}
+
+.glossaryTermTitle {
+    color: #88d4f7;
+    font-size: 1.5rem;
+    line-height: 1.1;
+    text-shadow: 2px 2px 0px rgba(0, 0, 0, 0.75);
+}
+
+.glossaryTermDesc {
+    color: #e4e6ef;
+    font-size: 1.2rem;
+    line-height: 1.2;
+    text-align: center;
+    max-width: 332px;
 }
 
 .specialSelectionInstruction {
     font-size: 1.2rem;
     color: #ffd700;
     white-space: normal;
-    line-height: 1.15;
+    line-height: 1.2;
     text-align: center;
 }
 
 .specialCardMeta {
-    font-size: 1.2rem;
-    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: nowrap;
     white-space: nowrap;
+    gap: 4px;
+    font-size: 1.2rem;
+    line-height: 1.1;
     text-align: center;
+    margin-top: 2px;
+    padding-top: 4px;
+    width: max-content;
+    min-width: 100%;
+    border-top: 2px solid rgba(255, 255, 255, 0.14);
+}
+
+.specialMetaSep {
+    color: #6b7280;
+}
+
+.specialMetaType {
+    color: #b8bcc8;
+}
+
+.specialMetaTag {
+    color: #e6c16c;
 }
 
 .rarityCommon {
@@ -645,10 +845,45 @@
 
 .rarityRare {
     color: #658bfc;
+    text-shadow: 2px 2px 0px #16234a;
+}
+
+@keyframes legendaryGlimmer {
+    0% {
+        background-position: 100% 50%;
+    }
+    100% {
+        background-position: 0% 50%;
+    }
 }
 
 .rarityLegendary {
-    color: #662c91;
+    background: linear-gradient(
+        105deg,
+        var(--special-colour) 0%,
+        var(--special-colour) 12%,
+        #af8e32 13%,
+        #d5d5d5 14%,
+        #af8e32 15%,
+        var(--special-colour) 16%,
+        var(--special-colour) 100%
+    );
+    background-size: 1000% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    filter: drop-shadow(2px 2px 0px #2a0e42);
+    animation: legendaryGlimmer 9s steps(50) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .rarityLegendary {
+        animation: none;
+        background: none;
+        color: var(--special-colour);
+        text-shadow: 2px 2px 0px #2a0e42;
+        filter: none;
+    }
 }
 
 .heldCardFront,
@@ -1041,6 +1276,17 @@
     image-rendering: pixelated;
 }
 
+.specialRarityPip {
+    position: absolute;
+    margin: 0 auto;
+    width: calc(var(--card-width) * 0.22) !important;
+    width: round(nearest, calc(var(--card-width) * 0.22), 2px) !important;
+    height: calc(var(--card-width) * 0.22) !important;
+    height: round(nearest, calc(var(--card-width) * 0.22), 2px) !important;
+    image-rendering: pixelated;
+    pointer-events: none;
+}
+
 .specialImage {
     width: calc(var(--card-width) * 0.82) !important;
     height: calc(var(--card-width) * 0.82) !important;
@@ -1123,7 +1369,6 @@
     position: relative;
     overflow: visible;
     cursor: pointer;
-    transition: transform 0.15s ease;
 }
 
 .removingModifier {
@@ -1131,7 +1376,11 @@
     pointer-events: none !important;
 }
 
-.modifierItemWrapper:hover {
+.modifierBoxWrapper {
+    transition: transform 0.15s ease;
+}
+
+.modifierItemWrapper:hover .modifierBoxWrapper {
     transform: scale(1.08);
 }
 
@@ -1171,26 +1420,27 @@
     top: 50%;
     transform: translateY(-50%);
     background: rgb(20, 20, 26);
-    border: 2px solid var(--input-focus-colour);
+    border: 2px solid #8c92a4;
     padding: 8px 12px;
     font-size: 1.5rem;
-    font-family: 'Jersey 10', cursive;
-    color: var(--input-focus-colour);
+    font-family: 'Jersey 10', sans-serif;
+    color: #e4e6ef;
     box-shadow: 4px 4px 0px var(--box-shadow-colour);
     pointer-events: none;
     z-index: 120;
     width: max-content;
-    min-width: 150px;
+    min-width: 140px;
     max-width: 240px;
     white-space: normal;
     word-break: normal;
     overflow-wrap: break-word;
-    text-align: left;
+    text-align: center;
     display: flex;
     flex-direction: column;
+    align-items: center;
     gap: 4px;
+    visibility: hidden;
     opacity: 0;
-    transition: opacity 0.2s ease, transform 0.2s ease;
 }
 
 .modifierItemWrapper:hover .modifierTooltip {
@@ -1351,42 +1601,6 @@
     transform: translateY(-4px);
 }
 
-.winnerDraftTooltip {
-    position: absolute;
-    bottom: calc(100% + 10px);
-    left: 50%;
-    transform: translateX(-50%);
-    background: rgb(20, 20, 26);
-    border: 2px solid var(--input-focus-colour);
-    padding: 6px 10px;
-    font-size: var(--fs-md);
-    font-family: 'Jersey 10', cursive;
-    color: var(--input-focus-colour);
-    box-shadow: 4px 4px 0px var(--box-shadow-colour);
-    pointer-events: none;
-    z-index: 60;
-    width: max-content;
-    min-width: 150px;
-    max-width: 230px;
-    white-space: normal;
-    word-break: normal;
-    overflow-wrap: break-word;
-    text-align: center;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 3px;
-    opacity: 0;
-    visibility: hidden;
-    transition: opacity 0.15s ease;
-}
-
-.winnerDraftOptionBtn:hover .winnerDraftTooltip,
-.winnerDraftOptionBtn:focus-visible .winnerDraftTooltip {
-    opacity: 1;
-    visibility: visible;
-}
-
 .winnerDraftOptionBox {
     width: clamp(104px, 11vw, 136px) !important;
     height: 100%;
@@ -1417,15 +1631,20 @@
 
 .modifierDesc {
     font-size: 1.2rem;
-    color: var(--text-colour);
-    opacity: 0.9;
-    line-height: 1.15;
+    color: #e4e6ef;
+    line-height: 1.2;
+    text-align: center;
 }
 
 .modifierDuration {
     font-size: 1.2rem;
-    color: #ffd700;
-    line-height: 1.15;
+    color: #ffd86b;
+    line-height: 1.1;
+    text-align: center;
+    width: 100%;
+    margin-top: 2px;
+    padding-top: 4px;
+    border-top: 2px solid rgba(255, 255, 255, 0.14);
 }
 
 .gameFooter {

@@ -27,6 +27,8 @@ export interface SpecialCardMetadata {
     id: string;
     label: string;
     description: string;
+    advancedDescription?: string;
+    tags?: string[];
     rarity: SpecialCardRarity;
     target: SpecialCardTarget;
     isHeld: boolean;
@@ -37,6 +39,7 @@ export interface SpecialCardMetadata {
 export interface WinnerDraftOption {
     id: string;
     description?: string;
+    advancedDescription?: string;
 }
 
 export interface WireActiveModifierView {
@@ -62,7 +65,7 @@ export interface ViewerTurnActions {
 
 export type CardView =
     | { visibility: "hidden" }
-    | { visibility: "visible"; value: string; description?: string };
+    | { visibility: "visible"; value: string; description?: string; advancedDescription?: string };
 
 export type PlayerAction =
     | { type: "raise"; amount: number }
@@ -159,6 +162,7 @@ export interface GameStateData {
     maxBet?: number | null;
     winnerDraftOptions?: WinnerDraftOption[] | null;
     winnerDraftPendingPlayers?: number[];
+    referencedCardDescriptions?: Record<string, string>;
 }
 
 export interface MoveResult {
@@ -195,6 +199,8 @@ export interface ChipImageInfo {
 export interface SpecialCardInfo {
     label: string;
     description: string;
+    advancedDescription?: string;
+    tags?: string[];
     target: SpecialCardTarget;
     rarity: SpecialCardRarity;
     imgSrc?: string;
@@ -210,4 +216,5 @@ export interface ActiveModifierInfo {
     duration: string;
     imgSrc: string;
     isHeld?: boolean;
+    rarity?: SpecialCardRarity;
 }

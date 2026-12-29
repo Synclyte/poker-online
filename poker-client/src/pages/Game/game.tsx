@@ -25,11 +25,11 @@ import {
 import {
     PlayingCard,
     SpecialCard,
-    SpecialCardMeta,
     CardFaces,
     getSpecialCardInfo,
     getSpecialCardImageUrl,
 } from '../../components/Card/card';
+import { SpecialCardTooltip } from '../../components/SpecialCardTooltip/specialcardtooltip';
 import { EndGameModal } from '../../components/EndGameModal/endgamemodal';
 import { WinnerDraftModal } from '../../components/WinnerDraftModal/winnerdraftmodal';
 import { ActiveModifiers } from '../../components/ActiveModifiers/activemodifiers';
@@ -37,6 +37,7 @@ import { GameHeader } from '../../components/GameHeader/gameheader';
 import { Chat } from '../../components/Chat/chat';
 import { CardSlotBar } from '../../components/CardSlotBar/cardslotbar';
 import { getChipCounts } from './chipDistribution';
+import { getSpecialCardMetadata } from './specialCardCatalog';
 import {
     applyAddPot,
     applyExternalChipDeltaToState,
@@ -152,6 +153,27 @@ export function Game() {
     }, [selectedSpecialCardIndex]);
     const [selectedTargetCardIndex, setSelectedTargetCardIndex] = useState<number | null>(null);
     const [hoveredSpecialIndex, setHoveredSpecialIndex] = useState<number | null>(null);
+    const [isShiftHeld, setIsShiftHeld] = useState<boolean>(false);
+
+    useEffect(() => {
+        const sync = (event: KeyboardEvent | PointerEvent) => setIsShiftHeld(event.shiftKey);
+        const clear = () => setIsShiftHeld(false);
+        const onVisibility = () => {
+            if (document.hidden) setIsShiftHeld(false);
+        };
+        window.addEventListener("keydown", sync, true);
+        window.addEventListener("keyup", sync, true);
+        window.addEventListener("pointermove", sync, { capture: true, passive: true });
+        window.addEventListener("blur", clear);
+        document.addEventListener("visibilitychange", onVisibility);
+        return () => {
+            window.removeEventListener("keydown", sync, true);
+            window.removeEventListener("keyup", sync, true);
+            window.removeEventListener("pointermove", sync, true);
+            window.removeEventListener("blur", clear);
+            document.removeEventListener("visibilitychange", onVisibility);
+        };
+    }, []);
     const [specialUseOverlay, setSpecialUseOverlay] = useState<SpecialUseOverlayState | null>(null);
     const specialOverlaySeqRef = useRef(0);
 
@@ -532,23 +554,23 @@ export function Game() {
     };
 
     const spawnCircleChipStream = (
-        playerId: number,
+        target: number | "pot",
         rawAmount: number,
         direction: "in" | "out",
         returnFullDuration: boolean = false
     ) => {
         const canvas = canvasRef.current;
-        const seatElem = seatRefs.current[playerId];
-        if (!canvas || !seatElem || rawAmount <= 0) return 0;
+        const targetElem = target === "pot" ? potRef.current : seatRefs.current[target];
+        if (!canvas || !targetElem || rawAmount <= 0) return 0;
 
         const canvasRect = canvas.getBoundingClientRect();
-        const seatRect = seatElem.getBoundingClientRect();
+        const targetRect = targetElem.getBoundingClientRect();
 
         const scaleX = canvas.width / (canvasRect.width || 1);
         const scaleY = canvas.height / (canvasRect.height || 1);
 
-        const centerX = ((seatRect.left + seatRect.width / 2) - canvasRect.left) * scaleX;
-        const centerY = ((seatRect.top + seatRect.height / 2) - canvasRect.top) * scaleY;
+        const centerX = ((targetRect.left + targetRect.width / 2) - canvasRect.left) * scaleX;
+        const centerY = ((targetRect.top + targetRect.height / 2) - canvasRect.top) * scaleY;
 
         const chipCounts = getChipCounts(rawAmount);
         const chipTypes: number[] = [];
@@ -571,8 +593,8 @@ export function Game() {
         const now = performance.now();
 
         const avgScale = (scaleX + scaleY) / 2;
-        const seatHalfDiag = Math.hypot(seatRect.width / 2, seatRect.height / 2);
-        const baseRadius = (seatHalfDiag + Math.max(95, seatHalfDiag * 0.65)) * avgScale;
+        const targetHalfDiag = Math.hypot(targetRect.width / 2, targetRect.height / 2);
+        const baseRadius = (targetHalfDiag + Math.max(95, targetHalfDiag * 0.65)) * avgScale;
         const startAngleOffset = Math.random() * Math.PI * 2;
 
         let maxEndMs = 0;
@@ -698,6 +720,13 @@ export function Game() {
         const delay = spawnCircleChipStream(playerId, amount, "in");
         await wait(delay + timing.betChipAdded);
         applyExternalChipDelta(playerId, amount);
+    };
+
+    const animateExternalPotGain = async (amount: number) => {
+        if (amount <= 0) return;
+        const delay = spawnCircleChipStream("pot", amount, "in");
+        await wait(delay + timing.betChipAdded);
+        patchCurrentState(prev => applyAddPot(prev, amount));
     };
 
     const animateExternalChipLoss = async (playerId: number, amount: number, targetSlot?: number) => {
@@ -1689,9 +1718,7 @@ export function Game() {
 
             case "addPot": {
                 if (event.action.amount > 0) {
-                    const bonus = event.action.amount;
-                    patchCurrentState(prev => applyAddPot(prev, bonus));
-                    await nextFrame();
+                    await animateExternalPotGain(event.action.amount);
                 }
                 return;
             }
@@ -1786,6 +1813,8 @@ export function Game() {
                             await animateExternalChipLoss(ev.actorId, ev.action.amount, ev.action.targetSlot);
                         } else if (ev.action.type === "dealSpecial") {
                             await animateStructuralEvent(ev, nextState, false, enteredShowdown);
+                        } else if (ev.action.type === "addPot") {
+                            await animateExternalPotGain(ev.action.amount);
                         }
                     }
 
@@ -2216,6 +2245,7 @@ export function Game() {
             duration: m.duration,
             imgSrc: getSpecialCardImageUrl(m.icon),
             isHeld: m.isHeld,
+            rarity: getSpecialCardMetadata(m.icon.replace(/_active$/, ''))?.rarity,
         }));
     }, [gameState?.modifiers, lobbyPlayerMap]);
 
@@ -2404,6 +2434,8 @@ export function Game() {
                 options={winnerDraftOptionsProp}
                 timeRemaining={draftTimeRemaining}
                 boxBorderColour={boxBorderColour}
+                showAdvanced={isShiftHeld}
+                referencedCardDescriptions={gameState?.referencedCardDescriptions}
                 onPick={pickWinnerDraft}
                 onSkip={skipWinnerDraft}
             />
@@ -2698,42 +2730,38 @@ export function Game() {
                                                             handleSelectCard();
                                                         }
                                                     }}
-                                                    onMouseEnter={() => card ? setHoveredSpecialIndex(index) : undefined}
+                                                    onMouseEnter={event => {
+                                                        if (card) {
+                                                            setHoveredSpecialIndex(index);
+                                                            setIsShiftHeld(event.shiftKey);
+                                                        }
+                                                    }}
                                                     onMouseLeave={() => setHoveredSpecialIndex(null)}
                                                 >
                                                     {card && card.visibility === "visible" && card.value && hoveredSpecialIndex === index && (() => {
-                                                        const cardInfo = getSpecialCardInfo(card.value, card.description);
+                                                        const cardInfo = getSpecialCardInfo(card.value, card.description, card.advancedDescription);
+                                                        let instruction: string | null = null;
+                                                        if (isSelected) {
+                                                            if (cardInfo.target === "opponentPlayer" && selectedSpecialTarget === null) {
+                                                                instruction = "Select an opponent";
+                                                            } else if (cardInfo.target === "selfCard" && selectedTargetCardIndex === null) {
+                                                                instruction = "Select one of your own hole cards";
+                                                            } else if (cardInfo.target === "selfOrCommunityCard" && selectedTargetCardIndex === null) {
+                                                                instruction = "Select a hole or community card";
+                                                            } else if (cardInfo.target === "opponentCard" && selectedSpecialTarget !== null && selectedTargetCardIndex === null) {
+                                                                instruction = "Select an opponent hole card";
+                                                            } else if (cardInfo.target === "communityCard" && selectedTargetCardIndex === null) {
+                                                                instruction = "Select a community card";
+                                                            }
+                                                        }
                                                         return (
-                                                            <div
-                                                                className={[
-                                                                    styles.specialSelectionText,
-                                                                    styles.hovered,
-                                                                ].join(" ")}
-                                                            >
-                                                                <strong>{cardInfo.label}</strong>
-                                                                <span className={styles.specialSelectionDesc}>{cardInfo.description}</span>
-                                                                <SpecialCardMeta info={cardInfo} />
-
-                                                                {isSelected && (
-                                                                    <>
-                                                                        {cardInfo.target === "opponentPlayer" &&
-                                                                            selectedSpecialTarget === null && <span className={styles.specialSelectionInstruction}>Select an opponent</span>}
-
-                                                                        {cardInfo.target === "selfCard" &&
-                                                                            selectedTargetCardIndex === null && <span className={styles.specialSelectionInstruction}>Select one of your own hole cards</span>}
-
-                                                                        {cardInfo.target === "selfOrCommunityCard" &&
-                                                                            selectedTargetCardIndex === null && <span className={styles.specialSelectionInstruction}>Select a hole or community card</span>}
-
-                                                                        {cardInfo.target === "opponentCard" &&
-                                                                            selectedSpecialTarget !== null &&
-                                                                            selectedTargetCardIndex === null && <span className={styles.specialSelectionInstruction}>Select an opponent hole card</span>}
-
-                                                                        {cardInfo.target === "communityCard" &&
-                                                                            selectedTargetCardIndex === null && <span className={styles.specialSelectionInstruction}>Select a community card</span>}
-                                                                    </>
-                                                                )}
-                                                            </div>
+                                                            <SpecialCardTooltip
+                                                                info={cardInfo}
+                                                                showAdvanced={isShiftHeld}
+                                                                variant="hand"
+                                                                instruction={instruction}
+                                                                referencedCardDescriptions={gameState?.referencedCardDescriptions}
+                                                            />
                                                         );
                                                     })()}
 

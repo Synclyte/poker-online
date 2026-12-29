@@ -776,7 +776,7 @@ impl Game {
     pub fn force_remove_player(&mut self, player_id: usize) -> Result<(), GameError> {
         if let Ok(player_index) = self.get_player_index(player_id) {
             self.players.remove(player_index);
-            let expired = self.special.modifiers.remove_player_turn_modifiers(player_id);
+            let expired = self.special.modifiers.remove_player_modifiers(player_id);
             special::clear_modifier_effects(expired, self);
             if self.players.is_empty() {
                 self.turn_index = 0;
@@ -935,7 +935,6 @@ impl Game {
                         if let PlayerType::Computer(ref mut ai) = self.players[turn_idx].player_type {
                             ai.on_turn_end();
                         }
-                        self.advance_turn_index(events);
                     }
                     continue;
                 } else {
@@ -1296,6 +1295,13 @@ impl Game {
 
         special::on_event(GameEvent::StreetEnded, self, events);
 
+        let old_turn_index = self.turn_index;
+        let any_acted_this_street = self.players.iter().any(|p| !p.folded && p.acted);
+        let all_unfolded_auto_skipped = !any_acted_this_street
+            && self.players.iter().all(|p| {
+                p.folded || (self.is_player_all_in(p) && !self.player_has_usable_specials(p))
+            });
+
         for p in self.players.iter_mut() {
             p.round_bet = 0;
             p.acted = false;
@@ -1344,6 +1350,62 @@ impl Game {
             }
             _ => {}
         }
+
+        if matches!(self.round, Round::Flop | Round::Turn | Round::River) && len > 0 {
+            self.tick_turn_modifiers_for_new_street(
+                old_turn_index,
+                start_index,
+                first_turn,
+                all_unfolded_auto_skipped,
+                events,
+            );
+        }
+    }
+
+    fn tick_turn_modifiers_for_new_street(
+        &mut self,
+        old_turn_index: usize,
+        start_index: usize,
+        first_turn: usize,
+        all_unfolded_auto_skipped: bool,
+        events: &mut Vec<MoveEvent>,
+    ) {
+        let len = self.players.len();
+        let before = special::public_modifier_views(self);
+
+        if all_unfolded_auto_skipped {
+            for offset in 0..len {
+                let idx = (start_index + offset) % len;
+                let player_id = self.players[idx].id;
+                special::on_event(GameEvent::TurnAdvanced { player_id }, self, events);
+            }
+        } else if old_turn_index != first_turn {
+            let mut idx = (old_turn_index + 1) % len;
+            while idx != first_turn {
+                let p = &self.players[idx];
+                let is_inactive = p.folded || (self.is_player_all_in(p) && !self.player_has_usable_specials(p));
+                if is_inactive {
+                    let player_id = p.id;
+                    special::on_event(GameEvent::TurnAdvanced { player_id }, self, events);
+                }
+                idx = (idx + 1) % len;
+            }
+            let first_player_id = self.players[first_turn].id;
+            special::on_event(GameEvent::TurnAdvanced { player_id: first_player_id }, self, events);
+        } else {
+            let mut idx = start_index;
+            while idx != first_turn {
+                let p = &self.players[idx];
+                let is_inactive = p.folded || (self.is_player_all_in(p) && !self.player_has_usable_specials(p));
+                if is_inactive {
+                    let player_id = p.id;
+                    special::on_event(GameEvent::TurnAdvanced { player_id }, self, events);
+                }
+                idx = (idx + 1) % len;
+            }
+        }
+
+        self.emit_public_modifiers_if_changed(&before, events);
     }
 
     fn get_next_active_player_index(&self, from_idx: usize) -> usize {

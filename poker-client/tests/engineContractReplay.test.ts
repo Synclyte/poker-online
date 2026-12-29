@@ -2,7 +2,12 @@ import { createRequire } from 'module';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { GameStateData, MoveResult, SpecialCardMetadata } from '../src/pages/Game/game.types';
 import { buildSpecialCardInfo } from '../src/pages/Game/cardUtils';
-import { setSpecialCardCatalog } from '../src/pages/Game/specialCardCatalog';
+import {
+    GLOSSARY_TERMS,
+    extractReferencedCardIds,
+    parseDescriptionSegments,
+} from '../src/pages/Game/descriptionFormatting';
+import { getSpecialCardMetadata, setSpecialCardCatalog } from '../src/pages/Game/specialCardCatalog';
 import {
     applyStreetAdvance,
     applyWithdrawBetRefund,
@@ -84,9 +89,50 @@ describe('WASM engine-contract replay', () => {
             const info = buildSpecialCardInfo(entry.id);
             expect(info.label).toBe(entry.label);
             expect(info.description).toBe(entry.description);
+            expect(info.advancedDescription).toBe(entry.advancedDescription);
+            expect(info.tags).toEqual(entry.tags);
             expect(info.target).toBe(entry.target);
             expect(info.rarity).toBe(entry.rarity);
+
+            for (const text of [entry.description, entry.advancedDescription ?? '']) {
+                for (const seg of parseDescriptionSegments(text)) {
+                    if (seg.kind === 'kw') {
+                        expect(seg.id in GLOSSARY_TERMS, `unknown glossary id '${seg.id}' in ${entry.id}`).toBe(true);
+                    } else if (seg.kind === 'card') {
+                        expect(
+                            Boolean(getSpecialCardMetadata(seg.id)),
+                            `unknown card ref '${seg.id}' in ${entry.id}`,
+                        ).toBe(true);
+                    }
+                }
+            }
         }
+
+        const anteUp = catalog.find(c => c.id === 'ante_up');
+        expect(extractReferencedCardIds(anteUp?.description ?? '')).toEqual(['chip_boost']);
+        expect(extractReferencedCardIds(anteUp?.advancedDescription ?? '')).toEqual(['chip_boost']);
+        const blackjack = catalog.find(c => c.id === 'blackjack');
+        expect(extractReferencedCardIds(blackjack?.description ?? '')).toEqual(['draw_card_self']);
+        expect(extractReferencedCardIds(blackjack?.advancedDescription ?? '')).toEqual(['draw_card_self']);
+
+        for (const [id, expectedTag] of [
+            ['blackjack', 'Preflop Only'],
+            ['draft_star', 'Preflop Only'],
+            ['special_spread', 'Draft Only'],
+            ['special', 'Secret'],
+            ['discard', 'Secret'],
+            ['draw', 'Secret'],
+        ] as const) {
+            expect(catalog.find(c => c.id === id)?.tags).toEqual([expectedTag]);
+        }
+        expect(catalog.find(c => c.id === 'chip_boost')?.tags).toBeUndefined();
+
+        for (const id of ['five_leaf_clover', 'photocopier', 'ante_up', 'income_boost']) {
+            const entry = catalog.find(c => c.id === id);
+            expect(entry?.advancedDescription?.trim().length ?? 0).toBeGreaterThan(0);
+        }
+        const removeEntry = catalog.find(c => c.id === 'remove_card_community');
+        expect(removeEntry?.advancedDescription).toBeUndefined();
     });
 
     it('replays a real hand start without pre-folding dealt players and recovers blind amounts', () => {
@@ -210,8 +256,18 @@ describe('WASM engine-contract replay', () => {
         const flopRes = parseJson<MoveResult>(game.player_move(a2, JSON.stringify({ type: 'call' })));
         expect(game.get_round()).toBe('flop');
 
-        // Give joker + withdraw_bet via debug_command and execute them on the flop
+        // Give joker + withdraw_bet + chip_boost via debug_command and verify dynamic advancedDescription
         const flopActor = game.get_current_turn_player();
+        const giveChipBoost = JSON.parse(game.debug_command(flopActor, `/give_special ${flopActor} chip_boost`)) as { ok: boolean };
+        expect(giveChipBoost.ok).toBe(true);
+        const stateWithChipBoost = getStateFor(game, flopActor);
+        const chipBoostCard = stateWithChipBoost.players
+            .find(p => p.id === flopActor)
+            ?.specialCards.find(c => c?.visibility === 'visible' && c.value === 'chip_boost');
+        expect(chipBoostCard?.visibility).toBe('visible');
+        if (chipBoostCard?.visibility === 'visible') {
+            expect(chipBoostCard.advancedDescription).toContain('effective_blind');
+        }
         const giveJoker = JSON.parse(game.debug_command(flopActor, `/give_special ${flopActor} joker`)) as { ok: boolean };
         expect(giveJoker.ok).toBe(true);
         const jokerRes = parseJson<MoveResult>(
@@ -280,5 +336,47 @@ describe('WASM engine-contract replay', () => {
         expect(endlessClass.isNewGame).toBe(false);
         expect(endlessClass.startedNewHand).toBe(true);
         expect(computeDisplayedHands(endlessRes.gameState)).toBe(2);
+    });
+
+    it('populates live referencedCardDescriptions for hand cards referencing dynamic cards', () => {
+        const game = createGame({
+            players: [
+                { type: 'human', id: 0 },
+                { type: 'human', id: 1 },
+            ],
+            blindSize: 20,
+        });
+        parseJson<MoveResult>(game.initialise());
+        parseJson<MoveResult>(game.start());
+
+        const actor = game.get_current_turn_player();
+        const other = actor === 0 ? 1 : 0;
+        expect(getStateFor(game, actor).referencedCardDescriptions).toBeUndefined();
+
+        expect((JSON.parse(game.debug_command(actor, `/give_special ${actor} ante_up`)) as { ok: boolean }).ok).toBe(true);
+        const stateWithAnteUp = getStateFor(game, actor);
+        const liveChipBoost = stateWithAnteUp.referencedCardDescriptions?.chip_boost;
+        expect(liveChipBoost).toContain('+50');
+        expect(liveChipBoost).toContain('effective_blind');
+        expect(
+            buildSpecialCardInfo('chip_boost', undefined, undefined, liveChipBoost).advancedDescription,
+        ).toBe(liveChipBoost);
+        expect(getStateFor(game, other).referencedCardDescriptions).toBeUndefined();
+
+        // Play ante_up (effective blind 20 -> 30), then chip_boost so card_mimic targets chip_boost at the raised blind
+        parseJson<MoveResult>(game.player_move(actor, JSON.stringify({ type: 'playSpecial', card: 'ante_up' })));
+        expect((JSON.parse(game.debug_command(actor, `/give_special ${actor} chip_boost`)) as { ok: boolean }).ok).toBe(true);
+        parseJson<MoveResult>(game.player_move(actor, JSON.stringify({ type: 'playSpecial', card: 'chip_boost' })));
+        expect((JSON.parse(game.debug_command(actor, `/give_special ${actor} card_mimic`)) as { ok: boolean }).ok).toBe(true);
+
+        const stateWithMimic = getStateFor(game, actor);
+        const mimicCard = stateWithMimic.players
+            .find(p => p.id === actor)
+            ?.specialCards.find(c => c?.visibility === 'visible' && c.value === 'card_mimic');
+        expect(mimicCard?.visibility).toBe('visible');
+        if (mimicCard?.visibility === 'visible') {
+            expect(mimicCard.advancedDescription).toContain('{card:chip_boost}');
+        }
+        expect(stateWithMimic.referencedCardDescriptions?.chip_boost).toContain('+75');
     });
 });

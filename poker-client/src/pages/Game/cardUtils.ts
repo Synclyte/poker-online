@@ -33,11 +33,13 @@ export function buildSpecialCardInfo(
     cardStr: string,
     descriptionOverride?: string,
     resolveImageUrl?: (iconKey: string) => string,
+    advancedDescriptionOverride?: string,
 ): SpecialCardInfo {
     if (!cardStr) {
         return {
             label: "Special",
             description: descriptionOverride ?? "No description",
+            ...(advancedDescriptionOverride ? { advancedDescription: advancedDescriptionOverride } : {}),
             target: "none",
             rarity: "common",
             isHeld: false,
@@ -47,10 +49,13 @@ export function buildSpecialCardInfo(
     }
 
     const meta = getSpecialCardMetadata(cardStr);
+    const resolvedAdvanced = advancedDescriptionOverride ?? meta?.advancedDescription;
 
     return {
         label: meta?.label ?? cardStr,
         description: descriptionOverride ?? meta?.description ?? "No description",
+        ...(resolvedAdvanced ? { advancedDescription: resolvedAdvanced } : {}),
+        ...(meta?.tags?.length ? { tags: meta.tags } : {}),
         ...(resolveImageUrl ? { imgSrc: resolveImageUrl(cardStr) } : {}),
         target: meta?.target ?? "none",
         rarity: meta?.rarity ?? "common",
@@ -58,4 +63,11 @@ export function buildSpecialCardInfo(
         isUsableHeld: meta?.isUsableHeld ?? false,
         playAnimation: meta?.playAnimation ?? "center",
     };
+}
+
+export function shouldShowAdvancedDescription(
+    isShiftHeld: boolean,
+    advancedDescription?: string,
+): boolean {
+    return isShiftHeld && typeof advancedDescription === "string" && advancedDescription.trim().length > 0;
 }

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use crate::{Action, ErrorType, Game, GameConfig, GameError, MoveEvent, PlayerType, Round, poker::{ExpandedCard, Hand}, special::{self, ALL_SPECIAL_CARDS, ActiveModifierView, PlayAnimation, SpecialCard, SpecialCardRarity, TargetKind}};
 use serde::Serialize;
@@ -35,6 +36,8 @@ pub(crate) enum CardView {
         value: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         description: Option<String>,
+        #[serde(rename = "advancedDescription", skip_serializing_if = "Option::is_none")]
+        advanced_description: Option<String>,
     },
 }
 
@@ -43,7 +46,11 @@ pub(crate) enum CardView {
 pub(crate) struct SpecialCardMetadata {
     pub id: &'static str,
     pub label: &'static str,
-    pub description: &'static str,
+    pub description: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub advanced_description: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<&'static str>,
     pub rarity: SpecialCardRarity,
     pub target: TargetKind,
     pub is_held: bool,
@@ -57,6 +64,8 @@ pub(crate) struct WinnerDraftOption {
     pub id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub advanced_description: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -109,6 +118,8 @@ pub(crate) struct GameState {
     pub max_bet: Option<i32>,
     pub winner_draft_options: Option<Vec<WinnerDraftOption>>,
     pub winner_draft_pending_players: Vec<usize>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub referenced_card_descriptions: BTreeMap<String, String>,
 }
 
 #[derive(Serialize)]
@@ -557,7 +568,9 @@ pub(crate) fn special_card_catalog_json() -> String {
             SpecialCardMetadata {
                 id: def.id,
                 label: def.name,
-                description: def.base_description,
+                description: def.description.catalogue(),
+                advanced_description: def.advanced_description.map(|d| d.catalogue()),
+                tags: def.tags.iter().map(|t| t.as_str()).collect(),
                 rarity: def.rarity,
                 target: def.target,
                 is_held: card.is_held(),
@@ -646,6 +659,7 @@ pub(crate) fn convert_to_cardview(c: &ExpandedCard) -> CardView {
         ExpandedCard::PlayingCard(_) | ExpandedCard::Joker(_) => CardView::Visible {
             value: c.to_string(),
             description: None,
+            advanced_description: None,
         },
         ExpandedCard::Unmarked => CardView::Hidden,
     }
@@ -666,6 +680,7 @@ pub(crate) fn view_game_state(game: &Game, viewer_id: usize) -> GameState {
         game.round,
         Round::Room | Round::Preround | Round::WinnerDraft | Round::Showdown | Round::GameEnd
     );
+    let mut referenced_card_descriptions = BTreeMap::new();
     let player_states: Vec<PlayerState> = game.players.iter().enumerate().map(|(i, p)| {
         let hole_cards: Vec<CardView> = {
             let forced_visibility = is_showdown || p.id == viewer_id;
@@ -683,9 +698,22 @@ pub(crate) fn view_game_state(game: &Game, viewer_id: usize) -> GameState {
             p.special_cards
                 .iter()
                 .enumerate()
-                .map(|(slot_idx, c)| CardView::Visible {
-                    value: c.to_string(),
-                    description: special::describe_card_in_hand(game, i, slot_idx),
+                .map(|(slot_idx, c)| {
+                    let ctx = special::DescribeContext::Hand { game, player_idx: i, slot_idx };
+                    let description = special::describe_card(*c, ctx);
+                    let advanced_description = special::describe_card_advanced(*c, ctx);
+                    special::collect_card_references(
+                        *c,
+                        description.as_deref(),
+                        advanced_description.as_deref(),
+                        game,
+                        &mut referenced_card_descriptions,
+                    );
+                    CardView::Visible {
+                        value: c.to_string(),
+                        description,
+                        advanced_description,
+                    }
                 })
                 .collect()
         } else {
@@ -758,6 +786,34 @@ pub(crate) fn view_game_state(game: &Game, viewer_id: usize) -> GameState {
     let total_pot: i32 = pots.iter().sum::<i32>() + game.round_pool;
     let visible_modifiers = special::visible_modifier_views(game, viewer_id, total_pot);
 
+    let winner_draft_options = game
+        .pending_drafts
+        .iter()
+        .find(|draft| draft.player_id == viewer_id)
+        .map(|draft| {
+            draft
+                .options
+                .iter()
+                .map(|&c| {
+                    let ctx = special::DescribeContext::Draft { game };
+                    let description = special::describe_card(c, ctx);
+                    let advanced_description = special::describe_card_advanced(c, ctx);
+                    special::collect_card_references(
+                        c,
+                        description.as_deref(),
+                        advanced_description.as_deref(),
+                        game,
+                        &mut referenced_card_descriptions,
+                    );
+                    WinnerDraftOption {
+                        id: c.to_string(),
+                        description,
+                        advanced_description,
+                    }
+                })
+                .collect()
+        });
+
     GameState {
         round_name: game.round.to_string(),
         community_cards: game.community.iter().map(|c| convert_to_cardview(c)).collect(),
@@ -773,24 +829,12 @@ pub(crate) fn view_game_state(game: &Game, viewer_id: usize) -> GameState {
         is_endless: game.endless_mode,
         can_continue_endless: game.can_continue_endless(),
         max_bet: game.get_current_max_bet(),
-        winner_draft_options: game
-            .pending_drafts
-            .iter()
-            .find(|draft| draft.player_id == viewer_id)
-            .map(|draft| {
-                draft
-                    .options
-                    .iter()
-                    .map(|&c| WinnerDraftOption {
-                        id: c.to_string(),
-                        description: special::describe_card_in_draft(game, c),
-                    })
-                    .collect()
-            }),
+        winner_draft_options,
         winner_draft_pending_players: game
             .pending_drafts
             .iter()
             .map(|draft| draft.player_id)
             .collect(),
+        referenced_card_descriptions,
     }
 }

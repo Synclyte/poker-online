@@ -307,12 +307,17 @@ fn winner_draft_thresholds_errors_parallel_ties_skip_timeout_and_bot_auto_pick()
 fn scavenger_arm_and_overdrafter_control_draft_sizes_and_showdown_loss_drafts() {
     let mut game = TestGameBuilder::new().humans(3).special_limit(6).started();
     game.players[1].special_cards = vec![SpecialCard::ScavengerArm, SpecialCard::Overdrafter];
-    assert_eq!(player_winner_draft_size(&game, 1), 5);
-    assert_eq!(player_scavenger_draft_size(&game, 1), 4);
-    assert!((player_scavenger_draft_luck_multiplier(&game, 1) - 0.5).abs() < 1e-9);
+    assert_eq!(player_winner_draft_size(&game, 1), BASE_WINNER_DRAFT_SIZE + OVERDRAFTER_EXTRA_OPTIONS_PER_COPY);
+    assert_eq!(player_scavenger_draft_size(&game, 1), SCAVENGER_BASE_OPTIONS + OVERDRAFTER_EXTRA_OPTIONS_PER_COPY);
+    assert!((player_scavenger_draft_luck_multiplier(&game, 1) - SCAVENGER_BASE_LUCK_MULT).abs() < 1e-9);
     game.players[1].special_cards.push(SpecialCard::ScavengerArm);
-    assert_eq!(player_scavenger_draft_size(&game, 1), 5);
-    assert!((player_scavenger_draft_luck_multiplier(&game, 1) - 0.75).abs() < 1e-9);
+    assert_eq!(
+        player_scavenger_draft_size(&game, 1),
+        SCAVENGER_BASE_OPTIONS + SCAVENGER_OPTIONS_PER_COPY + OVERDRAFTER_EXTRA_OPTIONS_PER_COPY
+    );
+    assert!(
+        (player_scavenger_draft_luck_multiplier(&game, 1) - (SCAVENGER_BASE_LUCK_MULT + SCAVENGER_LUCK_STEP_PER_COPY)).abs() < 1e-9
+    );
 
     // Showdown loss grants loser a ScavengerArm draft, skips folded & busted players
     let mut sd = TestGameBuilder::new().humans(3).special_limit(4).started();
