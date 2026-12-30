@@ -1,7 +1,38 @@
 export const CHIP_SOFT_CAP = 170;
 export const CHIP_HARD_CAP = 250;
+export const PERFORMANCE_MODE_CHIP_CAP = 50;
 
 export type ChipCounts = Record<1 | 10 | 25 | 50 | 250 | 1000, number>;
+
+const CHIP_DENOMS_DESC: readonly (keyof ChipCounts)[] = [1000, 250, 50, 25, 10, 1];
+
+export function capChipCounts(counts: ChipCounts, maxParticles: number): ChipCounts {
+    const safeMax = Math.max(1, Math.floor(maxParticles));
+    const total = CHIP_DENOMS_DESC.reduce((sum, denom) => sum + counts[denom], 0);
+    if (total <= safeMax) {
+        return counts;
+    }
+
+    const scale = safeMax / total;
+    const capped: ChipCounts = {
+        1: Math.floor(counts[1] * scale),
+        10: Math.floor(counts[10] * scale),
+        25: Math.floor(counts[25] * scale),
+        50: Math.floor(counts[50] * scale),
+        250: Math.floor(counts[250] * scale),
+        1000: Math.floor(counts[1000] * scale),
+    };
+
+    const cappedTotal = CHIP_DENOMS_DESC.reduce((sum, denom) => sum + capped[denom], 0);
+    if (cappedTotal === 0) {
+        const highestPresent = CHIP_DENOMS_DESC.find((denom) => counts[denom] > 0);
+        if (highestPresent !== undefined) {
+            capped[highestPresent] = 1;
+        }
+    }
+
+    return capped;
+}
 
 export function getChipCounts(rawAmount: number): ChipCounts {
     const safeAmount = Math.max(0, Math.floor(rawAmount));

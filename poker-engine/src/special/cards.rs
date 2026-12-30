@@ -818,13 +818,13 @@ pub(super) const fn build_card_def(card: SpecialCard) -> CardDef {
             id: "special_spread",
             name: "Special Spread",
             description: CardDescription::Catalogue(|| format!(
-                "Deals {{val:{}}} consumable {} to you and {{val:{}}} to everyone else",
+                "Deals {{val:{}}} consumable special {} to you and {{val:{}}} to everyone else",
                 SPECIAL_SPREAD_SELF_COUNT,
                 plural_word(SPECIAL_SPREAD_SELF_COUNT, "card", "cards"),
                 SPECIAL_SPREAD_OTHER_COUNT
             )),
             advanced_description: Some(CardDescription::Catalogue(|| format!(
-                "Deals {{val:{}}} {{kw:consumable}} {} to you and {{val:{}}} to each other unfolded player, bypassing {{kw:slot_limit}}s",
+                "Deals {{val:{}}} {{kw:consumable}} {} to you and {{val:{}}} to each other unfolded player, bypassing the {{kw:slot_limit}}",
                 SPECIAL_SPREAD_SELF_COUNT,
                 plural_word(SPECIAL_SPREAD_SELF_COUNT, "card", "cards"),
                 SPECIAL_SPREAD_OTHER_COUNT

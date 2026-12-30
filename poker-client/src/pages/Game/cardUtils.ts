@@ -1,5 +1,6 @@
 import type { SpecialCardInfo } from './game.types';
 import { getSpecialCardMetadata } from './specialCardCatalog';
+import { extractGlossaryTerms, extractReferencedCardIds } from './descriptionFormatting';
 
 const SUIT_MAP: Record<string, { symbol: string; color: string }> = {
     s: { symbol: "spade", color: "#000000" },
@@ -70,4 +71,30 @@ export function shouldShowAdvancedDescription(
     advancedDescription?: string,
 ): boolean {
     return isShiftHeld && typeof advancedDescription === "string" && advancedDescription.trim().length > 0;
+}
+
+export function hasAdvancedTooltipDetails(
+    description: string,
+    advancedDescription?: string,
+): boolean {
+    if (typeof advancedDescription === "string" && advancedDescription.trim().length > 0) {
+        return true;
+    }
+    return (
+        extractGlossaryTerms(description).length > 0 ||
+        extractReferencedCardIds(description).length > 0
+    );
+}
+
+export function shouldShowAdvancedHint(
+    showAdvancedHintSetting: boolean,
+    isShiftHeld: boolean,
+    description: string,
+    advancedDescription?: string,
+): boolean {
+    return (
+        showAdvancedHintSetting &&
+        !isShiftHeld &&
+        hasAdvancedTooltipDetails(description, advancedDescription)
+    );
 }

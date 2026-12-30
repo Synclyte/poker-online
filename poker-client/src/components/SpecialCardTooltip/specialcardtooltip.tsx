@@ -1,7 +1,8 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import styles from '../../pages/Game/game.module.css';
 import type { SpecialCardInfo, SpecialCardRarity } from '../../pages/Game/game.types';
-import { shouldShowAdvancedDescription } from '../../pages/Game/cardUtils';
+import { shouldShowAdvancedDescription, shouldShowAdvancedHint } from '../../pages/Game/cardUtils';
+import { useSettings } from '../../context/settingscontext';
 import {
     extractGlossaryTerms,
     extractReferencedCardIds,
@@ -79,15 +80,23 @@ export const SpecialCardTooltip: React.FC<SpecialCardTooltipProps> = React.memo(
 }) => {
     const anchorRef = useRef<HTMLDivElement | null>(null);
     const [glossaryPlacement, setGlossaryPlacement] = useState<GlossaryPlacement>('right');
+    const { settings } = useSettings();
 
-    const showingAdvanced = shouldShowAdvancedDescription(showAdvanced, info.advancedDescription);
+    const effectiveShowAdvanced = settings.alwaysShowAdvancedDescriptions || showAdvanced;
+    const showingAdvanced = shouldShowAdvancedDescription(effectiveShowAdvanced, info.advancedDescription);
+    const displayAdvancedHint = shouldShowAdvancedHint(
+        settings.showAdvancedHint,
+        effectiveShowAdvanced,
+        info.description,
+        info.advancedDescription,
+    );
     const activeText = showingAdvanced ? info.advancedDescription! : info.description;
     const glossaryEntries = useMemo(
-        () => (showAdvanced ? extractGlossaryTerms(activeText) : []),
-        [showAdvanced, activeText],
+        () => (effectiveShowAdvanced ? extractGlossaryTerms(activeText) : []),
+        [effectiveShowAdvanced, activeText],
     );
     const referencedCards = useMemo(() => {
-        if (!showAdvanced) return [];
+        if (!effectiveShowAdvanced) return [];
         return extractReferencedCardIds(activeText)
             .filter(id => Boolean(getSpecialCardMetadata(id)))
             .map(id => ({
@@ -95,7 +104,7 @@ export const SpecialCardTooltip: React.FC<SpecialCardTooltipProps> = React.memo(
                 info: getSpecialCardInfo(id, undefined, referencedCardDescriptions?.[id]),
             }))
             .filter(ref => ref.info.label !== info.label);
-    }, [showAdvanced, activeText, info.label, referencedCardDescriptions]);
+    }, [effectiveShowAdvanced, activeText, info.label, referencedCardDescriptions]);
     const hasSideCards = referencedCards.length > 0 || glossaryEntries.length > 0;
 
     useLayoutEffect(() => {
@@ -130,7 +139,7 @@ export const SpecialCardTooltip: React.FC<SpecialCardTooltipProps> = React.memo(
                 setGlossaryPlacement('left');
             }
         }
-    }, [activeText, showingAdvanced, hasSideCards, referencedCards.length, glossaryEntries.length, instruction]);
+    }, [activeText, showingAdvanced, hasSideCards, referencedCards.length, glossaryEntries.length, instruction, displayAdvancedHint]);
 
     const rarityBorderClass = TOOLTIP_RARITY_CLASS[info.rarity] ?? styles.tooltipCommon;
     const placementClass =
@@ -163,6 +172,9 @@ export const SpecialCardTooltip: React.FC<SpecialCardTooltipProps> = React.memo(
                 <SpecialCardMeta info={info} />
                 {instruction && (
                     <span className={styles.specialSelectionInstruction}>{instruction}</span>
+                )}
+                {displayAdvancedHint && (
+                    <span className={styles.specialAdvancedHint}>Hold Shift for more info</span>
                 )}
             </div>
 

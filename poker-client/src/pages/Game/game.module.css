@@ -33,6 +33,11 @@
     --card-slot-width:  calc(var(--card-width) + var(--card-slot-border) * 2);
     --card-slot-height: calc(var(--card-height) + var(--card-slot-border) * 2);
 
+    /* modifier icon scaling formula */
+    --modifier-size:      clamp(36px, 2.7vw + 2.1vh + 14px, 70px);
+    --modifier-size:      round(nearest, clamp(36px, 2.7vw + 2.1vh + 14px, 70px), 2px);
+    --modifier-icon-size: calc(var(--modifier-size) - 10px);
+
     --action-hud-height: calc(clamp(0.3rem, 0.55vh, 0.6rem) * 2 + var(--fs-md) * 1.4 + 8px);
     --stack-offset: 140px;
 
@@ -56,8 +61,9 @@
 .gameContainer {
     box-sizing: border-box;
     position: relative;
-    width: 100vw;
+    width: 100%;
     height: 100vh;
+    height: 100dvh;
     background-color: var(--background-colour);
     font-family: 'Jersey 10', sans-serif;
     display: flex;
@@ -316,7 +322,7 @@
 .playerSeat {
     position: absolute;
     transform: translate(-50%, -50%);
-    transition: opacity 0.3s ease, transform 0.3s ease;
+    transition: opacity calc(300ms * var(--anim-speed-scale, 1)) ease, transform calc(300ms * var(--anim-speed-scale, 1)) ease;
     z-index: 10;
     overflow: visible;
     filter: drop-shadow(4px 4px 0px var(--box-shadow-colour));
@@ -468,7 +474,7 @@
 }
 
 .animatingCheck {
-    animation: checkPulse calc(var(--anim-check-ms) * 1ms) ease-out;
+    animation: checkPulse calc(var(--anim-check-ms) * var(--anim-speed-scale, 1) * 1ms) ease-out;
     z-index: 15 !important;
 }
 
@@ -476,7 +482,7 @@
     opacity: 0.35 !important;
     filter: grayscale(80%);
     transform: translate(-50%, -50%) scale(0.95) !important;
-    transition: opacity 0.5s ease, transform 0.5s ease, filter 0.5s ease;
+    transition: opacity calc(500ms * var(--anim-speed-scale, 1)) ease, transform calc(500ms * var(--anim-speed-scale, 1)) ease, filter calc(500ms * var(--anim-speed-scale, 1)) ease;
 }
 
 .deckStack {
@@ -494,7 +500,7 @@
     width: 100%;
     height: 100%;
     box-sizing: border-box;
-    transition: transform 0.3s ease;
+    transition: transform calc(300ms * var(--anim-speed-scale, 1)) ease;
 }
 
 .specialDeckStack {
@@ -585,6 +591,7 @@
     pointer-events: none;
     z-index: 60;
     width: max-content;
+    max-width: calc(100vw - 24px);
 }
 
 .tooltipAnchorHand {
@@ -806,6 +813,14 @@
     text-align: center;
 }
 
+.specialAdvancedHint {
+    font-size: 1.2rem;
+    color: #8c92a4;
+    white-space: nowrap;
+    line-height: 1.1;
+    text-align: center;
+}
+
 .specialCardMeta {
     display: inline-flex;
     align-items: center;
@@ -969,7 +984,7 @@
     width: 100%;
     height: 100%;
     transform-style: preserve-3d;
-    transition: transform 0.4s ease;
+    transition: transform calc(400ms * var(--anim-speed-scale, 1)) ease;
 }
 
 .animatedSpecialCardOverlay.animFlipReveal .cardInner,
@@ -1033,20 +1048,20 @@
 }
 
 .animMoveOther {
-    animation: specialMoveOther calc(var(--anim-special-move-ms) * 1ms) cubic-bezier(0.25, 1, 0.5, 1) forwards;
+    animation: specialMoveOther calc(var(--anim-special-move-ms) * var(--anim-speed-scale, 1) * 1ms) cubic-bezier(0.25, 1, 0.5, 1) forwards;
 }
 
 .animMoveSelf {
-    animation: specialMoveSelf calc(var(--anim-special-move-ms) * 1ms) cubic-bezier(0.25, 1, 0.5, 1) forwards;
+    animation: specialMoveSelf calc(var(--anim-special-move-ms) * var(--anim-speed-scale, 1) * 1ms) cubic-bezier(0.25, 1, 0.5, 1) forwards;
 }
 
 .animFlipReveal {
-    animation: specialFlipRevealKeyframe calc(var(--anim-flip-ms) * 1ms) cubic-bezier(0.4, 0.2, 0.2, 1) forwards;
+    animation: specialFlipRevealKeyframe calc(var(--anim-flip-ms) * var(--anim-speed-scale, 1) * 1ms) cubic-bezier(0.4, 0.2, 0.2, 1) forwards;
 }
 
 .animDissolveFlipped,
 .animDissolveFaceUp {
-    animation: specialDissolveCenter calc(var(--anim-dissolve-ms) * 1ms) ease-in forwards;
+    animation: specialDissolveCenter calc(var(--anim-dissolve-ms) * var(--anim-speed-scale, 1) * 1ms) ease-in forwards;
 }
 
 .specialCardCount {
@@ -1202,19 +1217,19 @@
 }
 
 .animatingDeal {
-    animation: cardDealInPlace calc(var(--anim-deal-ms) * 1ms) cubic-bezier(0.25, 1, 0.5, 1) forwards;
+    animation: cardDealInPlace calc(var(--anim-deal-ms) * var(--anim-speed-scale, 1) * 1ms) cubic-bezier(0.25, 1, 0.5, 1) forwards;
     z-index: 9999 !important;
     will-change: transform;
 }
 
 .animatingFlip {
-    animation: cardFlipInPlace calc(var(--anim-flip-ms) * 1ms) cubic-bezier(0.4, 0.2, 0.2, 1) forwards;
+    animation: cardFlipInPlace calc(var(--anim-flip-ms) * var(--anim-speed-scale, 1) * 1ms) cubic-bezier(0.4, 0.2, 0.2, 1) forwards;
     z-index: 9999 !important;
     will-change: transform;
 }
 
 .animatingFlipToBack {
-    animation: cardFlipToBack calc(var(--anim-flip-ms) * 1ms) cubic-bezier(0.4, 0.2, 0.2, 1) forwards;
+    animation: cardFlipToBack calc(var(--anim-flip-ms) * var(--anim-speed-scale, 1) * 1ms) cubic-bezier(0.4, 0.2, 0.2, 1) forwards;
     z-index: 9999 !important;
     will-change: transform;
 }
@@ -1237,7 +1252,7 @@
 }
 
 .animatingDissolve {
-    animation: cardDissolveInPlace calc(var(--anim-dissolve-ms) * 1ms) cubic-bezier(0.25, 1, 0.5, 1) forwards;
+    animation: cardDissolveInPlace calc(var(--anim-dissolve-ms) * var(--anim-speed-scale, 1) * 1ms) cubic-bezier(0.25, 1, 0.5, 1) forwards;
     z-index: 9999 !important;
     will-change: transform, opacity;
 }
@@ -1344,12 +1359,12 @@
 
 .activeModifiersContainer {
     position: absolute;
-    right: 1.5rem;
-    top: 5rem;
+    right: clamp(0.45rem, 1.2vw, 1.5rem);
+    top: clamp(3.2rem, 6.5vh, 5rem);
     display: flex;
     flex-direction: column;
-    gap: 0.75rem;
-    z-index: 100;
+    gap: clamp(0.3rem, 0.6vh, 0.75rem);
+    z-index: 200;
     pointer-events: auto;
 }
 
@@ -1371,8 +1386,12 @@
     cursor: pointer;
 }
 
+.modifierItemWrapper:hover {
+    z-index: 10;
+}
+
 .removingModifier {
-    animation: modifierRemove calc(var(--anim-dissolve-ms, 400) * 1ms) cubic-bezier(0.25, 1, 0.5, 1) forwards;
+    animation: modifierRemove calc(var(--anim-dissolve-ms, 400) * var(--anim-speed-scale, 1) * 1ms) cubic-bezier(0.25, 1, 0.5, 1) forwards;
     pointer-events: none !important;
 }
 
@@ -1385,8 +1404,8 @@
 }
 
 .modifierPixelBox {
-    width: 70px;
-    height: 70px;
+    width: var(--modifier-size);
+    height: var(--modifier-size);
     padding: 0;
     background-color: #ffffff;
     display: flex;
@@ -1397,13 +1416,14 @@
 }
 
 .modifierPixelBox img {
-    width: 60px;
-    height: 60px;
+    width: var(--modifier-icon-size);
+    height: var(--modifier-icon-size);
+    object-fit: contain;
     image-rendering: pixelated;
 }
 
 .modifierFallbackIcon {
-    font-size: 1.4rem;
+    font-size: var(--fs-md);
     font-family: 'Jersey 10', sans-serif;
     color: var(--input-focus-colour);
     font-weight: bold;
@@ -1427,10 +1447,10 @@
     color: #e4e6ef;
     box-shadow: 4px 4px 0px var(--box-shadow-colour);
     pointer-events: none;
-    z-index: 120;
+    z-index: 220;
     width: max-content;
     min-width: 140px;
-    max-width: 240px;
+    max-width: min(240px, calc(100vw - var(--modifier-size) - 2rem));
     white-space: normal;
     word-break: normal;
     overflow-wrap: break-word;
@@ -1450,10 +1470,10 @@
 
 .endGameOverlay {
     position: fixed;
-    top: 0;
-    left: 0;
-    width: 100vw;
+    inset: 0;
+    width: 100%;
     height: 100vh;
+    height: 100dvh;
     background: rgba(0, 0, 0, 0.75);
     display: flex;
     align-items: center;
@@ -1516,10 +1536,10 @@
 
 .winnerDraftOverlay {
     position: fixed;
-    top: 0;
-    left: 0;
-    width: 100vw;
+    inset: 0;
+    width: 100%;
     height: 100vh;
+    height: 100dvh;
     background: rgba(0, 0, 0, 0.65);
     display: flex;
     align-items: center;
@@ -1688,9 +1708,23 @@
     flex-shrink: 0;
 }
 
-.leaveGameBtn {
+.footerLeftActions {
+    position: absolute;
+    left: 0;
+    display: flex;
+    align-items: center;
+    gap: clamp(0.35rem, 0.6vw, 0.75rem);
+    min-height: var(--action-hud-height);
+    flex-shrink: 0;
+    z-index: 105;
+}
+
+.footerRightActions {
     position: absolute;
     right: 0;
+    display: flex;
+    align-items: center;
+    gap: clamp(0.35rem, 0.6vw, 0.75rem);
     min-height: var(--action-hud-height);
     flex-shrink: 0;
     z-index: 105;
@@ -1747,8 +1781,65 @@
     }
 }
 
-@media (max-width: 440px) {
-    .actionHud {
-        justify-content: left;
+.btnWrapper:hover:not(:disabled) .settingsBtnInner {
+    background: var(--light-box-colour);
+}
+
+.settingsIconImg {
+    display: none;
+    width: 16px;
+    height: 16px;
+    object-fit: contain;
+    image-rendering: pixelated;
+}
+
+@media (max-width: 599.98px) {
+    .btnInner.settingsBtnInner {
+        width: 32px;
+        height: 32px;
+        padding: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
     }
+
+    .settingsBtnLabel {
+        display: none;
+    }
+
+    .settingsIconImg {
+        display: block;
+    }
+}
+
+:global(:root[data-performance-mode="true"]) .playerSeat,
+:global(:root[data-performance-mode="true"]) .foldedSeat,
+:global(:root[data-performance-mode="true"]) .btnWrapper,
+:global(:root[data-performance-mode="true"]) .btnWrapper:hover:not(:disabled),
+:global(:root[data-performance-mode="true"]) .btnWrapper:active:not(:disabled),
+:global(:root[data-performance-mode="true"]) .btnWrapper:disabled,
+:global(:root[data-performance-mode="true"]) .inputOuter {
+    filter: none;
+}
+
+:global(:root[data-performance-mode="true"]) .rarityLegendary,
+:global(:root[data-animations-off="true"]) .rarityLegendary {
+    animation: none;
+    background: none;
+    color: var(--special-colour);
+    text-shadow: 2px 2px 0px #2a0e42;
+    filter: none;
+}
+
+:global(:root[data-animations-off="true"]) .timeText,
+:global(:root[data-animations-off="true"]) .removingModifier {
+    animation: none;
+}
+
+:global(:root[data-animations-off="true"]) .playerSeat,
+:global(:root[data-animations-off="true"]) .foldedSeat,
+:global(:root[data-animations-off="true"]) .deckCardLayer,
+:global(:root[data-animations-off="true"]) .specialCardSlot,
+:global(:root[data-animations-off="true"]) .modifierBoxWrapper {
+    transition: none;
 }

@@ -22,6 +22,7 @@
     position: relative;
     width: 100%;
     height: 100vh;
+    height: 100dvh;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -29,6 +30,7 @@
     font-family: 'Jersey 10', sans-serif;
     overflow: hidden;
     image-rendering: pixelated;
+    padding: 0.75rem 0.75rem calc(var(--action-hud-height) + clamp(0.8rem, 1.6vh, 1.8rem));
 }
 
 .canvasPlaceholder {
@@ -51,42 +53,32 @@
     position: relative;
     z-index: 10;
     width: 100%;
-    max-width: 440px;
+    max-width: 380px;
     filter: drop-shadow(4px 4px 0px var(--box-shadow-colour));
     -webkit-transform: translateZ(0);
     transform: translateZ(0);
 }
 
 .uiWrapperInner {
-    padding: 2.5rem;
+    padding: clamp(1rem, 2.2vh, 1.75rem) clamp(1rem, 2.5vw, 1.75rem);
     display: flex;
     flex-direction: column;
-    gap: 1.25rem;
+    gap: clamp(0.6rem, 1.2vh, 1rem);
 }
 
 .title {
     font-family: 'Jersey 15', sans-serif;
     text-align: center;
-    margin: 0 0 0.5rem 0;
-    font-size: 4rem;
+    margin: 0 0 0.25rem 0;
+    font-size: clamp(2.5rem, 3.8vw + 1.5vh, 3.25rem);
     text-shadow: 2px 2px 0px var(--box-shadow-colour);
     color: var(--input-focus-colour);
 }
 
 @media (max-width: 600px), (max-height: 700px) {
     .uiWrapperOuter {
-        max-width: 360px;
-        margin: 1rem;
-    }
-
-    .uiWrapperInner {
-        padding: 1.5rem;
-        gap: 1rem;
-    }
-
-    .title {
-        font-size: 3rem;
-        margin-bottom: 0.25rem;
+        max-width: min(340px, 100%);
+        margin: 0;
     }
 
     .btnInner {
@@ -102,16 +94,12 @@
         font-size: 1.4rem;
         padding: 0 0.35rem;
     }
-
-    .capacityValue {
-        font-size: 1.25rem;
-    }
 }
 
 .menuStack {
     display: flex;
     flex-direction: column;
-    gap: 1.25rem;
+    gap: clamp(0.6rem, 1.2vh, 0.9rem);
 }
 
 .btnWrapper {
@@ -173,7 +161,7 @@
 }
 
 .formGroup label {
-    font-size: 1.5rem;
+    font-size: var(--fs-md);
     text-shadow: 2px 2px 0px var(--box-shadow-colour);
 }
 
@@ -190,13 +178,13 @@
 
 .inputInner {
     background: var(--box-colour);
-    padding: 0.5rem;
+    padding: clamp(0.25rem, 0.45vh, 0.45rem) 0.5rem;
 }
 
 .formControl {
     box-sizing: border-box;
     background: transparent;
-    font-size: 1.5rem;
+    font-size: var(--fs-md);
     font-family: 'Jersey 10', sans-serif;
     border: none;
     outline: none;
@@ -221,7 +209,7 @@ select.formControl option {
 .roomCodeInput {
     text-transform: uppercase;
     text-align: center;
-    font-size: 2.5rem;
+    font-size: var(--fs-xl);
     letter-spacing: 0.5rem;
 }
 
@@ -246,7 +234,7 @@ select.formControl option {
 }
 
 .capacityValue {
-    font-size: 1.5rem;
+    font-size: var(--fs-md);
     font-family: 'Jersey 10', sans-serif;
     text-align: center;
 }
@@ -272,7 +260,7 @@ select.formControl option {
     text-align: center;
     color: var(--empty-box-colour);
     padding: 2rem 1rem;
-    font-size: 1.5rem;
+    font-size: var(--fs-md);
 }
 
 .roomItem {
@@ -281,9 +269,9 @@ select.formControl option {
     justify-content: space-between;
     align-items: center;
     background: var(--background-colour);
-    padding: 0.75rem 1rem;
+    padding: 0.45rem 0.65rem;
     border: 4px solid var(--light-box-colour);
-    font-size: 1.2rem;
+    font-size: var(--fs-sm);
 }
 
 .roomInfo {
@@ -305,101 +293,72 @@ select.formControl option {
     position: absolute;
     top: 0;
     right: 10px;
-    font-size: 2rem;
+    font-size: var(--fs-lg);
     font-family: 'Jersey 10', monospace;
 }
 
-.volumeControlWidget {
+.settingsCornerWrapper {
     position: absolute;
-    bottom: 10px;
-    right: 10px;
-    z-index: 100;
+    bottom: clamp(0.4rem, 0.8vh, 0.9rem);
+    right: clamp(0.6rem, 1.2vw, 1.2rem);
     display: flex;
-    flex-direction: column;
     align-items: center;
-    gap: 0.5rem;
-    background: transparent;
-    padding: 0;
-    width: 48px;
+    min-height: var(--action-hud-height);
+    z-index: 100;
+}
+
+.btnWrapper.settingsCornerBtn {
+    width: auto;
+}
+
+.settingsCornerBtnInner {
+    background: var(--button-colour);
+    padding: clamp(0.25rem, 0.45vh, 0.6rem) clamp(0.5rem, 0.85vw, 1.25rem);
+    font-size: var(--fs-md);
+    font-family: 'Jersey 10', sans-serif;
+    text-align: center;
+    color: var(--text-colour);
+    white-space: nowrap;
     box-sizing: border-box;
 }
 
-.soundBtn {
-    background: transparent;
-    border: none;
-    cursor: pointer;
-    padding: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    line-height: 1;
-    transition: transform 0.1s;
-    width: 32px;
-    height: 32px;
+.btnWrapper:hover:not(:disabled) .settingsCornerBtnInner {
+    background: var(--light-box-colour);
 }
 
-.soundBtn:hover {
-    transform: scale(1.08);
-}
-
-.soundIcon {
-    position: relative;
-    width: 32px;
-    height: 32px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-}
-
-.soundIcon img {
-    width: 100%;
-    height: 100%;
+.settingsIconImg {
+    display: none;
+    width: 16px;
+    height: 16px;
     object-fit: contain;
     image-rendering: pixelated;
 }
 
-.volumeSliderVertical {
-    -webkit-appearance: none;
-    appearance: none;
-    writing-mode: vertical-lr;
-    direction: rtl;
-    width: 8px;
-    height: 90px;
-    background: var(--light-box-colour);
-    outline: none;
-    border-radius: 0;
-    cursor: pointer;
-    filter: drop-shadow(2px 2px 0px var(--box-shadow-colour));
-    box-sizing: border-box;
-    margin: 0 auto;
+@media (max-width: 599.98px) {
+    .settingsCornerBtnInner {
+        width: 32px;
+        height: 32px;
+        padding: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    .settingsBtnLabel {
+        display: none;
+    }
+
+    .settingsIconImg {
+        display: block;
+    }
 }
 
-.volumeSliderVertical::-webkit-slider-thumb {
-    -webkit-appearance: none;
-    appearance: none;
-    width: 12px;
-    height: 12px;
-    background: var(--background-colour);
-    border: 2px solid var(--border-colour);
-    cursor: pointer;
-}
-
-.volumeSliderVertical::-moz-range-thumb {
-    width: 12px;
-    height: 12px;
-    background: var(--background-colour);
-    border: 2px solid var(--border-colour);
-    cursor: pointer;
-}
-
-.volumePercentage {
-    font-size: 1.5rem;
-    text-align: center;
-    color: var(--text-colour);
-    font-family: 'Jersey 10', sans-serif;
-    user-select: none;
-    width: 100%;
-    height: 1.5rem;
-    line-height: 1.5rem;
-    display: block;
+:global(:root[data-performance-mode="true"]) .uiWrapperOuter,
+:global(:root[data-performance-mode="true"]) .btnWrapper,
+:global(:root[data-performance-mode="true"]) .btnWrapper:hover:not(:disabled),
+:global(:root[data-performance-mode="true"]) .btnWrapper:active:not(:disabled),
+:global(:root[data-performance-mode="true"]) .btnWrapper:disabled,
+:global(:root[data-performance-mode="true"]) .inputOuter,
+:global(:root[data-performance-mode="true"]) .roomListOuter {
+    filter: none;
 }

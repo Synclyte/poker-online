@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { useParams, useNavigate } from 'react-router-dom';
 import { useSocket } from '../../context/socketcontext';
 import { useToast } from '../../context/toastcontext';
+import { useSettings } from '../../context/settingscontext';
 import { PixelBox } from '../../components/PixelBox/pixelbox';
 import styles from './game.module.css';
 import { NumberSetting } from '../../components/NumberSetting/numbersetting';
@@ -36,7 +37,7 @@ import { ActiveModifiers } from '../../components/ActiveModifiers/activemodifier
 import { GameHeader } from '../../components/GameHeader/gameheader';
 import { Chat } from '../../components/Chat/chat';
 import { CardSlotBar } from '../../components/CardSlotBar/cardslotbar';
-import { getChipCounts } from './chipDistribution';
+import { PERFORMANCE_MODE_CHIP_CAP, capChipCounts, getChipCounts } from './chipDistribution';
 import { getSpecialCardMetadata } from './specialCardCatalog';
 import {
     applyAddPot,
@@ -98,7 +99,7 @@ const readCssVar = (name: string, fallback: number) => {
 };
 
 // animation timings, derived from css
-const timing = {
+const BASE_TIMING = {
     betChipAdded: readCssVar("--anim-betchip-add-ms", 100),
     flip: readCssVar("--anim-flip-ms", 450),
     deal: readCssVar("--anim-deal-ms", 320),
@@ -121,6 +122,16 @@ export function Game() {
     const { socket, isConnected, catalogVersion } = useSocket();
     void catalogVersion;
     const { showToast } = useToast();
+    const { settings, openSettings } = useSettings();
+    const performanceModeRef = useRef<boolean>(settings.performanceMode);
+    const animationSpeedRef = useRef<number>(settings.animationSpeed);
+    performanceModeRef.current = settings.performanceMode;
+    animationSpeedRef.current = settings.animationSpeed;
+    const isAnimationsOff = () => animationSpeedRef.current === 0;
+    const scaleMs = (baseMs: number) =>
+        animationSpeedRef.current <= 0
+            ? 0
+            : Math.max(1, Math.round(baseMs / animationSpeedRef.current));
     const navigate = useNavigate();
 
     const [isAnimating, setIsAnimating] = useState(false);
@@ -312,9 +323,10 @@ export function Game() {
     }, [applyState]);
 
     const lastCountdownSecondRef = useRef<number | null>(null);
-    const [leaveGameText, setLeaveGameText] = useState<string>(() => (
-        typeof window !== "undefined" && window.innerWidth >= 600 ? "Leave Game" : "Quit"
+    const [isCompactLeave, setIsCompactLeave] = useState<boolean>(() => (
+        typeof window !== "undefined" && window.innerWidth < 600
     ));
+    const leaveGameText = isCompactLeave ? "Quit" : "Leave Game";
 
     const selectedSpecialCard = selectedSpecialCardIndex === null ? null
         : meInGame?.specialCards[selectedSpecialCardIndex] ?? null;
@@ -365,12 +377,12 @@ export function Game() {
     }, []);
 
     useEffect(() => {
-        const updateLeaveText = () => {
-            setLeaveGameText(window.innerWidth >= 600 ? "Leave Game" : "Quit");
+        const updateLeaveLayout = () => {
+            setIsCompactLeave(window.innerWidth < 600);
         };
-        updateLeaveText();
-        window.addEventListener("resize", updateLeaveText);
-        return () => window.removeEventListener("resize", updateLeaveText);
+        updateLeaveLayout();
+        window.addEventListener("resize", updateLeaveLayout);
+        return () => window.removeEventListener("resize", updateLeaveLayout);
     }, []);
 
     // chip flying animation handler 
@@ -395,8 +407,6 @@ export function Game() {
             const particles = activeParticlesRef.current;
             const imgDict = chipImageDict.current;
             if (imgDict && particles.length > 0) {
-                particles.sort((a, b) => b.type - a.type);
-
                 for (let i = particles.length - 1; i >= 0; i--) {
                     const p = particles[i];
                     const elapsed = timestamp - p.startTime;
@@ -466,6 +476,12 @@ export function Game() {
     }, []);
 
     useEffect(() => {
+        if (settings.animationSpeed === 0) {
+            activeParticlesRef.current = [];
+        }
+    }, [settings.animationSpeed]);
+
+    useEffect(() => {
         if (selectedSpecialCardIndex !== null && meInGame?.specialCards[selectedSpecialCardIndex]?.visibility !== "visible") {
             setSelectedSpecialCardIndex(null);
             setSelectedSpecialTarget(null);
@@ -474,6 +490,8 @@ export function Game() {
     }, [meInGame?.specialCards, selectedSpecialCardIndex]);
 
     const spawnChipStream = (start: string, end: string, rawAmount: number, returnFullDuration: boolean = false) => {
+        const speed = animationSpeedRef.current;
+        if (speed <= 0) return 0;
         const canvas = canvasRef.current;
         if (!canvas || rawAmount <= 0) return 0;
 
@@ -510,11 +528,14 @@ export function Game() {
         const endX = ((endRect.left + endRect.width / 2) - canvasRect.left) * scaleX;
         const endY = ((endRect.top + endRect.height / 2) - canvasRect.top) * scaleY;
 
-        const chipCounts = getChipCounts(rawAmount);
+        const rawChipCounts = getChipCounts(rawAmount);
+        const chipCounts = performanceModeRef.current
+            ? capChipCounts(rawChipCounts, PERFORMANCE_MODE_CHIP_CAP)
+            : rawChipCounts;
         // chip delay - calculated from total number of chips. determines animation time
         const chipDelay = Math.pow(Object.values(chipCounts).reduce((sum, val) => sum + val, 0), 0.7);
         // full formula - uses chipdelay alongside the progress fraction (0-1) to determine exact starting time of chip
-        const delayFormula = (frac: number) => { return frac * chipDelay * 70 };
+        const delayFormula = (frac: number) => (frac * chipDelay * 70) / speed;
         const now = performance.now();
         let maxEndMs = 0;
 
@@ -523,7 +544,7 @@ export function Game() {
                 const jitterX = (Math.random() - 0.5) * Math.min(chipDelay ** 1.5, 80);
                 const jitterY = (Math.random() - 0.5) * Math.min(chipDelay ** 1.5, 80);
                 const startOffset = delayFormula((i + 0.5) / count);
-                const duration = 450 + Math.random() * 150;
+                const duration = (450 + Math.random() * 150) / speed;
                 maxEndMs = Math.max(maxEndMs, startOffset + duration);
 
                 activeParticlesRef.current.push({
@@ -544,10 +565,11 @@ export function Game() {
         for (let [type, count] of Object.entries(chipCounts)) {
             addChips(+type, count);
         }
+        activeParticlesRef.current.sort((a, b) => b.type - a.type);
         startChipLoopRef.current?.();
 
         const totalChips = Object.values(chipCounts).reduce((sum, val) => sum + val, 0);
-        const streamDurationMs = delayFormula(1) + 450;
+        const streamDurationMs = delayFormula(1) + 450 / speed;
         soundManager.playChipStreamSFX(totalChips, streamDurationMs);
 
         return returnFullDuration ? maxEndMs : delayFormula(1);
@@ -559,6 +581,8 @@ export function Game() {
         direction: "in" | "out",
         returnFullDuration: boolean = false
     ) => {
+        const speed = animationSpeedRef.current;
+        if (speed <= 0) return 0;
         const canvas = canvasRef.current;
         const targetElem = target === "pot" ? potRef.current : seatRefs.current[target];
         if (!canvas || !targetElem || rawAmount <= 0) return 0;
@@ -572,7 +596,10 @@ export function Game() {
         const centerX = ((targetRect.left + targetRect.width / 2) - canvasRect.left) * scaleX;
         const centerY = ((targetRect.top + targetRect.height / 2) - canvasRect.top) * scaleY;
 
-        const chipCounts = getChipCounts(rawAmount);
+        const rawChipCounts = getChipCounts(rawAmount);
+        const chipCounts = performanceModeRef.current
+            ? capChipCounts(rawChipCounts, PERFORMANCE_MODE_CHIP_CAP)
+            : rawChipCounts;
         const chipTypes: number[] = [];
         for (const [type, count] of Object.entries(chipCounts)) {
             for (let i = 0; i < count; i++) {
@@ -589,7 +616,7 @@ export function Game() {
         }
 
         const chipDelay = Math.pow(totalChips, 0.7);
-        const delayFormula = (frac: number) => frac * chipDelay * 56;
+        const delayFormula = (frac: number) => (frac * chipDelay * 56) / speed;
         const now = performance.now();
 
         const avgScale = (scaleX + scaleY) / 2;
@@ -611,7 +638,7 @@ export function Game() {
             const endX = direction === "in" ? innerX : outerX;
             const endY = direction === "in" ? innerY : outerY;
             const startOffset = delayFormula((k + 0.5) / totalChips);
-            const duration = 390 + Math.random() * 130;
+            const duration = (390 + Math.random() * 130) / speed;
             maxEndMs = Math.max(maxEndMs, startOffset + duration);
 
             activeParticlesRef.current.push({
@@ -627,9 +654,10 @@ export function Game() {
                 isCircle: true,
             });
         }
+        activeParticlesRef.current.sort((a, b) => b.type - a.type);
         startChipLoopRef.current?.();
 
-        const streamDurationMs = delayFormula(1) + 420;
+        const streamDurationMs = delayFormula(1) + 420 / speed;
         soundManager.playChipStreamSFX(totalChips, streamDurationMs);
 
         return returnFullDuration ? maxEndMs : delayFormula(1);
@@ -718,14 +746,14 @@ export function Game() {
     const animateExternalChipGain = async (playerId: number, amount: number) => {
         if (amount <= 0) return;
         const delay = spawnCircleChipStream(playerId, amount, "in");
-        await wait(delay + timing.betChipAdded);
+        await wait(delay + scaleMs(BASE_TIMING.betChipAdded));
         applyExternalChipDelta(playerId, amount);
     };
 
     const animateExternalPotGain = async (amount: number) => {
         if (amount <= 0) return;
         const delay = spawnCircleChipStream("pot", amount, "in");
-        await wait(delay + timing.betChipAdded);
+        await wait(delay + scaleMs(BASE_TIMING.betChipAdded));
         patchCurrentState(prev => applyAddPot(prev, amount));
     };
 
@@ -738,13 +766,13 @@ export function Game() {
                 (document.querySelector(`[data-slot-attr="special-${targetSlot}"]`) as HTMLElement | null);
             if (slotElem && seatRefs.current[playerId]) {
                 const delay = spawnChipStream(`player-${playerId}`, `special-slot-${targetSlot}`, amount, waitForArrival);
-                await wait(delay + timing.betChipAdded);
+                await wait(delay + scaleMs(BASE_TIMING.betChipAdded));
                 applyExternalChipDelta(playerId, -amount);
                 return;
             }
         }
         const delay = spawnCircleChipStream(playerId, amount, "out", waitForArrival);
-        await wait(delay + timing.betChipAdded);
+        await wait(delay + scaleMs(BASE_TIMING.betChipAdded));
         applyExternalChipDelta(playerId, -amount);
     };
 
@@ -858,21 +886,21 @@ export function Game() {
 
             if (isSelf) {
                 soundManager.playSound("special_dissolve");
-                await wait(timing.specialMove);
-                await wait(timing.specialPause);
+                await wait(scaleMs(BASE_TIMING.specialMove));
+                await wait(scaleMs(BASE_TIMING.specialPause));
 
                 setOverlayPhase("dissolveFaceUp");
-                await wait(timing.dissolve);
+                await wait(scaleMs(BASE_TIMING.dissolve));
             } else {
                 soundManager.playSound("special_dissolve");
-                await wait(timing.specialMove);
+                await wait(scaleMs(BASE_TIMING.specialMove));
 
                 setOverlayPhase("flipReveal");
-                await wait(timing.flip);
-                await wait(timing.specialRevealPause);
+                await wait(scaleMs(BASE_TIMING.flip));
+                await wait(scaleMs(BASE_TIMING.specialRevealPause));
 
                 setOverlayPhase("dissolveFlipped");
-                await wait(timing.dissolve);
+                await wait(scaleMs(BASE_TIMING.dissolve));
             }
         } finally {
             patchCurrentState(prev => {
@@ -942,11 +970,11 @@ export function Game() {
         if (target) {
             soundManager.playSound("card_draw");
             // move while face down to the target
-            await triggerInPlaceAnimation(target, source, styles.animatingDeal, timing.deal);
+            await triggerInPlaceAnimation(target, source, styles.animatingDeal, scaleMs(BASE_TIMING.deal));
 
             // then flip the card (if required)
             if (needsFlip) {
-                await triggerInPlaceAnimation(target, target, styles.animatingFlip, timing.flip);
+                await triggerInPlaceAnimation(target, target, styles.animatingFlip, scaleMs(BASE_TIMING.flip));
                 target.classList.add(styles.cardFlipped);
                 setFinalCard(nextCard);
                 await nextFrame();
@@ -993,7 +1021,7 @@ export function Game() {
                 target.classList.remove(styles.animatingFlip, styles.animatingFlipToBack);
                 void target.offsetWidth;
                 target.classList.add(styles.animatingFlipToBack);
-                await wait(timing.flip);
+                await wait(scaleMs(BASE_TIMING.flip));
             }
 
             const hiddenCard: CardView = willBeVisible
@@ -1009,7 +1037,7 @@ export function Game() {
                     soundManager.playSound("card_draw");
                     void target.offsetWidth;
                     target.classList.add(styles.animatingFlip);
-                    await wait(timing.flip);
+                    await wait(scaleMs(BASE_TIMING.flip));
                 }
             }
 
@@ -1062,7 +1090,7 @@ export function Game() {
 
             const delay = spawnChipStream(`player-${player.id}`, "pot", blindAmount);
 
-            await wait(delay + timing.betChipAdded);
+            await wait(delay + scaleMs(BASE_TIMING.betChipAdded));
             updateIntermediateState(player.id, -blindAmount, blindAmount, blindAmount);
         }
     };
@@ -1102,7 +1130,7 @@ export function Game() {
                         seatElem.classList.remove(styles.animatingCheck);
                         void seatElem.offsetWidth;
                         seatElem.classList.add(styles.animatingCheck);
-                        await wait(timing.check);
+                        await wait(scaleMs(BASE_TIMING.check));
                         seatElem.classList.remove(styles.animatingCheck);
                     }
                 };
@@ -1124,7 +1152,7 @@ export function Game() {
                 const delay = spawnChipStream(`player-${event.actorId}`, "pot", betDelta);
                 await Promise.all([
                     seatAnimPromise ?? Promise.resolve(),
-                    wait(delay + timing.betChipAdded)
+                    wait(delay + scaleMs(BASE_TIMING.betChipAdded))
                 ]);
                 updateIntermediateState(event.actorId, -betDelta, targetRoundBet, targetTotalBet);
 
@@ -1139,7 +1167,7 @@ export function Game() {
                     if (hadPlayer) {
                         patchCurrentState(prev => updatePlayerInState(prev, actorId, p => ({ ...p, folded: true })));
                         soundManager.playSound("fold");
-                        await wait(timing.fold ?? 300);
+                        await wait(scaleMs(BASE_TIMING.fold ?? 300));
                     }
                 }
                 return;
@@ -1169,7 +1197,7 @@ export function Game() {
                         if (refund > 0) {
                             trackedBets.set(actorId, 0);
                             const delay = spawnChipStream("pot", `player-${actorId}`, refund);
-                            await wait(delay + timing.betChipAdded);
+                            await wait(delay + scaleMs(BASE_TIMING.betChipAdded));
                             patchCurrentState(prev => applyWithdrawBetRefund(prev, actorId, refund));
                         }
                     }
@@ -1209,7 +1237,7 @@ export function Game() {
                         }
                         if (target) {
                             soundManager.playSound("dissolve");
-                            await triggerInPlaceAnimation(target, target, styles.animatingDissolve, timing.dissolve);
+                            await triggerInPlaceAnimation(target, target, styles.animatingDissolve, scaleMs(BASE_TIMING.dissolve));
                             target.style.opacity = "0";
                         }
 
@@ -1296,7 +1324,7 @@ export function Game() {
                         );
 
                         if (target) {
-                            await triggerInPlaceAnimation(target, source, styles.animatingDissolve, timing.dissolve);
+                            await triggerInPlaceAnimation(target, source, styles.animatingDissolve, scaleMs(BASE_TIMING.dissolve));
                         }
                         // if to client, deal directly to the special card bar
                     } else {
@@ -1394,7 +1422,7 @@ export function Game() {
 
                 if (target) {
                     soundManager.playSound("dissolve");
-                    await triggerInPlaceAnimation(target, target, styles.animatingDissolve, timing.dissolve);
+                    await triggerInPlaceAnimation(target, target, styles.animatingDissolve, scaleMs(BASE_TIMING.dissolve));
                 }
 
                 patchCurrentState(prev =>
@@ -1577,7 +1605,7 @@ export function Game() {
                             void el.offsetWidth;
                             el.classList.add(styles.animatingFlipToBack);
                         }
-                        await wait(timing.flip);
+                        await wait(scaleMs(BASE_TIMING.flip));
                     }
 
                     patchCurrentState(prev =>
@@ -1613,7 +1641,7 @@ export function Game() {
                             void el.offsetWidth;
                             el.classList.add(styles.animatingFlip);
                         }
-                        await wait(timing.flip);
+                        await wait(scaleMs(BASE_TIMING.flip));
                     }
 
                     patchCurrentState(prev =>
@@ -1656,7 +1684,7 @@ export function Game() {
 
                 if (target) {
                     soundManager.playSound("card_draw");
-                    await triggerInPlaceAnimation(target, target, styles.animatingFlip, timing.flip);
+                    await triggerInPlaceAnimation(target, target, styles.animatingFlip, scaleMs(BASE_TIMING.flip));
                     target.classList.add(styles.cardFlipped);
                 }
 
@@ -1703,7 +1731,7 @@ export function Game() {
                     if (hadPlayer) {
                         patchCurrentState(prev => updatePlayerInState(prev, actorId, p => ({ ...p, folded: true, isTurn: false })));
                         soundManager.playSound("fold");
-                        await wait(timing.fold ?? 300);
+                        await wait(scaleMs(BASE_TIMING.fold ?? 300));
                     }
                 }
                 return;
@@ -1746,7 +1774,7 @@ export function Game() {
 
             const delay = spawnChipStream("pot", `player-${nextPlayer.id}`, gain);
 
-            await wait(delay + timing.betChipAdded);
+            await wait(delay + scaleMs(BASE_TIMING.betChipAdded));
 
             patchCurrentState(prev => ({
                 ...prev,
@@ -1782,9 +1810,21 @@ export function Game() {
                     deckCardsDealtInBatch,
                 } = classifyGameUpdate(previousState, nextState, events);
 
-                if (shouldApplyImmediately) {
+                if (shouldApplyImmediately || isAnimationsOff()) {
+                    if (!shouldApplyImmediately) {
+                        for (const ev of events) {
+                            if (ev.action.type === "draftSkippedFull") {
+                                showToast("Draft skipped: special card slots are full", "warning");
+                            } else if (ev.action.type === "handSwapFailed") {
+                                showToast("Hand swap failed: target has better hand", "warning");
+                            }
+                        }
+                        lastPlayedSpecialSlotIndexRef.current = null;
+                    }
                     applyState(nextState);
-                    await nextFrame();
+                    if (shouldApplyImmediately) {
+                        await nextFrame();
+                    }
                     continue;
                 }
 
@@ -1850,8 +1890,8 @@ export function Game() {
                             }));
                             if (isBotActor(activeActorId)) {
                                 const delayMs = lastActionActorId === activeActorId
-                                    ? timing.botActionDelay
-                                    : timing.botTurnDelay;
+                                    ? scaleMs(BASE_TIMING.botActionDelay)
+                                    : scaleMs(BASE_TIMING.botTurnDelay);
                                 if (delayMs > 0) {
                                     await wait(delayMs);
                                 }
@@ -1905,7 +1945,7 @@ export function Game() {
 
                             if (targetElem) {
                                 flipPromises.push(
-                                    triggerInPlaceAnimation(targetElem, targetElem, styles.animatingFlip, timing.flip).then(() => {
+                                    triggerInPlaceAnimation(targetElem, targetElem, styles.animatingFlip, scaleMs(BASE_TIMING.flip)).then(() => {
                                         targetElem.classList.add(styles.cardFlipped);
                                     })
                                 );
@@ -1923,7 +1963,7 @@ export function Game() {
                     applyState(finalRevealState);
                     await nextFrame();
 
-                    await wait(timing.showdown);
+                    await wait(scaleMs(BASE_TIMING.showdown));
                     await animatePotDistribution(postEventsState, nextState, afterShowdownGainByPlayer);
 
                     for (const ev of postShowdownGains) {
@@ -2279,12 +2319,18 @@ export function Game() {
             }
         }
 
+        const dissolveMs = scaleMs(BASE_TIMING.dissolve);
+        if (dissolveMs <= 0 && removingIds.size > 0) {
+            setDisplayedModifiers(current => current.filter(item => !item.isRemoving));
+            return;
+        }
+
         for (const id of removingIds) {
             if (modifierRemoveTimersRef.current.has(id)) continue;
             const timerId = window.setTimeout(() => {
                 modifierRemoveTimersRef.current.delete(id);
                 setDisplayedModifiers(current => current.filter(item => !(item.id === id && item.isRemoving)));
-            }, timing.dissolve);
+            }, dissolveMs);
             modifierRemoveTimersRef.current.set(id, timerId);
         }
     }, [displayedModifiers]);
@@ -2397,15 +2443,18 @@ export function Game() {
     );
 
     const deckStackLayers = useMemo(() => {
+        if (settings.performanceMode) return [0];
         const remainingCards = gameState?.deckCards ?? 52;
         const layerCount = Math.max(1, Math.ceil(remainingCards / 4));
         return Array.from({ length: layerCount }, (_, i) => i);
-    }, [gameState?.deckCards]);
+    }, [gameState?.deckCards, settings.performanceMode]);
 
     const specialDeckLayers = useMemo(() => {
-        const layerCount = Math.ceil(config?.specialCardLimit ?? 0);
+        const limit = config?.specialCardLimit ?? 0;
+        if (settings.performanceMode) return limit > 0 ? [0] : [];
+        const layerCount = Math.ceil(limit);
         return layerCount > 0 ? Array.from({ length: layerCount }, (_, i) => i) : [];
-    }, [config?.specialCardLimit]);
+    }, [config?.specialCardLimit, settings.performanceMode]);
 
     const orderedSeatLayout = useMemo(() => {
         const players = gameState?.players ?? [];
@@ -2711,7 +2760,11 @@ export function Game() {
                                             const isSelected = selectedSpecialCardIndex === index;
                                             const canSelectCard = Boolean(card && isMyTurn && !meInGame.acted);
                                             const handleSelectCard = () => {
-                                                setSelectedSpecialCardIndex(prev => (prev === index ? null : index));
+                                                setSelectedSpecialCardIndex(prev => {
+                                                    const next = prev === index ? null : index;
+                                                    if (next === null) setHoveredSpecialIndex(null);
+                                                    return next;
+                                                });
                                                 setSelectedSpecialTarget(null);
                                                 setSelectedTargetCardIndex(null);
                                             };
@@ -2738,7 +2791,7 @@ export function Game() {
                                                     }}
                                                     onMouseLeave={() => setHoveredSpecialIndex(null)}
                                                 >
-                                                    {card && card.visibility === "visible" && card.value && hoveredSpecialIndex === index && (() => {
+                                                    {card && card.visibility === "visible" && card.value && (hoveredSpecialIndex !== null ? hoveredSpecialIndex === index : isSelected) && (() => {
                                                         const cardInfo = getSpecialCardInfo(card.value, card.description, card.advancedDescription);
                                                         let instruction: string | null = null;
                                                         if (isSelected) {
@@ -2914,11 +2967,37 @@ export function Game() {
                     )}
                 </div>
 
-                <button type="button" className={`${styles.btnWrapper} ${styles.leaveGameBtn}`} onClick={leaveGame}>
-                    <PixelBox innerClassName={`${styles.btnInner} ${styles.btnDanger}`} borderColour={boxBorderColour}>
-                        {leaveGameText}
-                    </PixelBox>
-                </button>
+                {isCompactLeave && (
+                    <div className={styles.footerLeftActions}>
+                        <button type="button" className={styles.btnWrapper} onClick={leaveGame}>
+                            <PixelBox innerClassName={`${styles.btnInner} ${styles.btnDanger}`} borderColour={boxBorderColour}>
+                                {leaveGameText}
+                            </PixelBox>
+                        </button>
+                    </div>
+                )}
+
+                <div className={styles.footerRightActions}>
+                    {!isCompactLeave && (
+                        <button type="button" className={styles.btnWrapper} onClick={leaveGame}>
+                            <PixelBox innerClassName={`${styles.btnInner} ${styles.btnDanger}`} borderColour={boxBorderColour}>
+                                {leaveGameText}
+                            </PixelBox>
+                        </button>
+                    )}
+
+                    <button type="button" className={styles.btnWrapper} onClick={openSettings} title="Settings" aria-label="Settings">
+                        <PixelBox innerClassName={`${styles.btnInner} ${styles.settingsBtnInner}`} borderColour={boxBorderColour}>
+                            <span className={styles.settingsBtnLabel}>Settings</span>
+                            <img
+                                src={getAssetUrl('/src/assets/ui/settings.png')}
+                                alt=""
+                                className={styles.settingsIconImg}
+                                draggable={false}
+                            />
+                        </PixelBox>
+                    </button>
+                </div>
             </footer>
         </div>
     );

@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useSocket } from '../../context/socketcontext';
 import { useToast } from '../../context/toastcontext';
+import { useSettings } from '../../context/settingscontext';
 import { PixelBox } from '../../components/PixelBox/pixelbox';
 import { NumberSetting } from '../../components/NumberSetting/numbersetting';
 import { Chat } from '../../components/Chat/chat';
@@ -43,6 +44,8 @@ export const DECK_OPTIONS = [
 export type DeckType = typeof DECK_OPTIONS[number]['value'];
 type MainView = 'lobby' | 'configure';
 type LeftPanelMode = 'overview' | 'add-bot';
+type MobileLobbyTab = 'players' | 'settings' | 'chat';
+type MobileConfigTab = 'lobby' | 'stakes' | 'rules';
 
 const computedStyles = getComputedStyle(document.documentElement);
 const boxBorderColour = computedStyles.getPropertyValue('--border-colour').trim() || "#dcdcdc";
@@ -51,6 +54,7 @@ export function Lobby() {
     const { roomId } = useParams<{ roomId: string }>();
     const { socket, isConnected } = useSocket();
     const { showToast } = useToast();
+    const { openSettings } = useSettings();
     const navigate = useNavigate();
 
     const [myId, setMyId] = useState<number | null>(null);
@@ -59,6 +63,8 @@ export function Lobby() {
 
     const [view, setView] = useState<MainView>('lobby');
     const [leftPanelMode, setLeftPanelMode] = useState<LeftPanelMode>('overview');
+    const [mobileLobbyTab, setMobileLobbyTab] = useState<MobileLobbyTab>('players');
+    const [mobileConfigTab, setMobileConfigTab] = useState<MobileConfigTab>('lobby');
 
     const [players, setPlayers] = useState<Player[]>([]);
     const [config, setConfig] = useState<LobbyConfig>({
@@ -211,10 +217,38 @@ export function Lobby() {
                 </div>
 
                 {view === 'lobby' && (
-                    <div className={styles.splitLayout}>
-                        <div className={styles.formStack}>
+                    <>
+                        <div className={styles.mobileTabBar}>
+                            <button type="button" className={styles.btnWrapper} onClick={() => setMobileLobbyTab('players')}>
+                                <PixelBox
+                                    innerClassName={`${styles.btnInner} ${styles.mobileTabBtn} ${mobileLobbyTab === 'players' ? styles.mobileTabBtnActive : ''}`}
+                                    borderColour={boxBorderColour}
+                                >
+                                    Players
+                                </PixelBox>
+                            </button>
+                            <button type="button" className={styles.btnWrapper} onClick={() => setMobileLobbyTab('settings')}>
+                                <PixelBox
+                                    innerClassName={`${styles.btnInner} ${styles.mobileTabBtn} ${mobileLobbyTab === 'settings' ? styles.mobileTabBtnActive : ''}`}
+                                    borderColour={boxBorderColour}
+                                >
+                                    Settings
+                                </PixelBox>
+                            </button>
+                            <button type="button" className={styles.btnWrapper} onClick={() => setMobileLobbyTab('chat')}>
+                                <PixelBox
+                                    innerClassName={`${styles.btnInner} ${styles.mobileTabBtn} ${mobileLobbyTab === 'chat' ? styles.mobileTabBtnActive : ''}`}
+                                    borderColour={boxBorderColour}
+                                >
+                                    Chat
+                                </PixelBox>
+                            </button>
+                        </div>
+
+                        <div className={styles.splitLayout}>
+                            <div className={`${styles.formStack} ${mobileLobbyTab !== 'settings' ? styles.mobileHidden : ''}`}>
                             <h2 className={styles.panelTitle}>
-                                {leftPanelMode === 'overview' ? "Settings" : "Add Bot"}
+                                {leftPanelMode === 'overview' ? "Game Settings" : "Add Bot"}
                             </h2>
 
                             {leftPanelMode === 'overview' ? (
@@ -320,7 +354,7 @@ export function Lobby() {
                             )}
                         </div>
 
-                        <div className={styles.formStack}>
+                        <div className={`${styles.formStack} ${mobileLobbyTab !== 'players' ? styles.mobileHidden : ''}`}>
                             <h2 className={styles.panelTitle}>
                                 Players ({players.length}/{Math.max(Math.min(Number(config.maxPlayers) || 0, 8), 2)})
                             </h2>
@@ -377,17 +411,45 @@ export function Lobby() {
                             </div>
                         </div>
 
-                        <div className={styles.formStack}>
+                        <div className={`${styles.formStack} ${mobileLobbyTab !== 'chat' ? styles.mobileHidden : ''}`}>
                             <h2 className={styles.panelTitle}>Room Chat</h2>
                             <Chat position="inline" showHeader={false} collapsible={false} roomId={roomId} myId={myId} />
                         </div>
-                    </div>
+                        </div>
+                    </>
                 )}
 
                 {view === 'configure' && (
                     <div className={styles.configContainer}>
+                        <div className={styles.mobileTabBar}>
+                            <button type="button" className={styles.btnWrapper} onClick={() => setMobileConfigTab('lobby')}>
+                                <PixelBox
+                                    innerClassName={`${styles.btnInner} ${styles.mobileTabBtn} ${mobileConfigTab === 'lobby' ? styles.mobileTabBtnActive : ''}`}
+                                    borderColour={boxBorderColour}
+                                >
+                                    Lobby
+                                </PixelBox>
+                            </button>
+                            <button type="button" className={styles.btnWrapper} onClick={() => setMobileConfigTab('stakes')}>
+                                <PixelBox
+                                    innerClassName={`${styles.btnInner} ${styles.mobileTabBtn} ${mobileConfigTab === 'stakes' ? styles.mobileTabBtnActive : ''}`}
+                                    borderColour={boxBorderColour}
+                                >
+                                    Stakes
+                                </PixelBox>
+                            </button>
+                            <button type="button" className={styles.btnWrapper} onClick={() => setMobileConfigTab('rules')}>
+                                <PixelBox
+                                    innerClassName={`${styles.btnInner} ${styles.mobileTabBtn} ${mobileConfigTab === 'rules' ? styles.mobileTabBtnActive : ''}`}
+                                    borderColour={boxBorderColour}
+                                >
+                                    Rules
+                                </PixelBox>
+                            </button>
+                        </div>
+
                         <div className={styles.splitLayout}>
-                            <div className={styles.formStack}>
+                            <div className={`${styles.formStack} ${mobileConfigTab !== 'lobby' ? styles.mobileHidden : ''}`}>
                                 <h2 className={styles.panelTitle}>Lobby</h2>
                                 <div className={styles.botFormStack}>
                                     <div className={styles.formGroup}>
@@ -422,7 +484,7 @@ export function Lobby() {
                                 </div>
                             </div>
 
-                            <div className={styles.formStack}>
+                            <div className={`${styles.formStack} ${mobileConfigTab !== 'stakes' ? styles.mobileHidden : ''}`}>
                                 <h2 className={styles.panelTitle}>Stakes</h2>
                                 <div className={styles.botFormStack}>
                                     <NumberSetting
@@ -456,7 +518,7 @@ export function Lobby() {
                                 </div>
                             </div>
 
-                            <div className={styles.formStack}>
+                            <div className={`${styles.formStack} ${mobileConfigTab !== 'rules' ? styles.mobileHidden : ''}`}>
                                 <h2 className={styles.panelTitle}>Game Rules</h2>
                                 <div className={styles.botFormStack}>
                                     <NumberSetting
@@ -507,6 +569,20 @@ export function Lobby() {
                     </div>
                 )}
             </PixelBox>
+
+            <div className={styles.settingsCornerWrapper}>
+                <button type="button" className={`${styles.btnWrapper} ${styles.settingsCornerBtn}`} onClick={openSettings} title="Settings" aria-label="Settings">
+                    <PixelBox innerClassName={styles.settingsCornerBtnInner} borderColour={boxBorderColour}>
+                        <span className={styles.settingsBtnLabel}>Settings</span>
+                        <img
+                            src={getAssetUrl('/src/assets/ui/settings.png')}
+                            alt=""
+                            className={styles.settingsIconImg}
+                            draggable={false}
+                        />
+                    </PixelBox>
+                </button>
+            </div>
         </div>
     );
 }
