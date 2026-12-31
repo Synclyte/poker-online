@@ -245,23 +245,62 @@ class SoundManager {
         if ((window as unknown as { _soundListenersInit?: boolean })._soundListenersInit) return;
         (window as unknown as { _soundListenersInit?: boolean })._soundListenersInit = true;
 
+        const isClickSoundDisabled = (el: Element): boolean =>
+            el.hasAttribute("data-no-sound") ||
+            Boolean(el.closest("[data-no-sound='true']")) ||
+            el.hasAttribute("data-no-click-sound") ||
+            Boolean(el.closest("[data-no-click-sound='true']"));
+
+        const isActiveRangeInput = (target: EventTarget | null): target is HTMLInputElement =>
+            target instanceof HTMLInputElement && target.type === "range" && !target.disabled;
+
+        let activeRangeInput: HTMLInputElement | null = null;
+
+        const onPointerDown = (e: PointerEvent) => {
+            this.getAudioContext();
+            if (isActiveRangeInput(e.target) && !isClickSoundDisabled(e.target)) {
+                activeRangeInput = e.target;
+            }
+        };
+
         const primeCountdown = () => {
             this.getAudioContext();
         };
 
-        document.addEventListener("pointerdown", primeCountdown, { capture: true, passive: true });
+        const clearActiveRange = () => {
+            activeRangeInput = null;
+        };
+
+        document.addEventListener("pointerdown", onPointerDown, { capture: true, passive: true });
         document.addEventListener("keydown", primeCountdown, { capture: true, passive: true });
+
+        window.addEventListener("pointerup", () => {
+            if (!activeRangeInput) return;
+            activeRangeInput = null;
+            window.setTimeout(() => {
+                this.playSound("button_click");
+            }, 0);
+        }, true);
+        window.addEventListener("pointercancel", clearActiveRange, true);
+        window.addEventListener("blur", clearActiveRange);
+
+        const rangeKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
+        document.addEventListener("keyup", (e) => {
+            if (rangeKeys.has(e.key) && isActiveRangeInput(e.target) && !isClickSoundDisabled(e.target)) {
+                this.playSound("button_click");
+            }
+        }, true);
 
         document.addEventListener("click", (e) => {
             this.getAudioContext();
             const target = e.target as HTMLElement | null;
             const btn = target?.closest("button, .btnWrapper, [role='button'], input[type='submit'], input[type='button']");
-            if (btn && !btn.hasAttribute("data-no-sound") && !btn.closest("[data-no-sound='true']") && !btn.hasAttribute("data-no-click-sound") && !btn.closest("[data-no-click-sound='true']")) {
+            if (btn && !isClickSoundDisabled(btn)) {
                 this.playSound("button_click");
             }
         }, true);
 
-        const hoverSelector = "button, .btnWrapper, [role='button'], [data-hover-sound='true'], input[type='submit'], input[type='button']";
+        const hoverSelector = "button, .btnWrapper, [role='button'], [data-hover-sound='true'], input[type='submit'], input[type='button'], input[type='range']";
         let lastHoveredBtn: Element | null = null;
 
         document.addEventListener("mouseover", (e) => {

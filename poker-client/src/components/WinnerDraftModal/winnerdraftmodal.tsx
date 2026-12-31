@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { PixelBox } from '../PixelBox/pixelbox';
-import { SpecialCard, SpecialCardMeta, getSpecialCardInfo } from '../Card/card';
+import { SpecialCard, getSpecialCardInfo } from '../Card/card';
+import { SpecialCardTooltip } from '../SpecialCardTooltip/specialcardtooltip';
 import { WinnerDraftOption } from '../../pages/Game/game.types';
 import styles from '../../pages/Game/game.module.css';
 
@@ -8,6 +9,8 @@ interface WinnerDraftModalProps {
     options: WinnerDraftOption[] | null | undefined;
     timeRemaining: number | null;
     boxBorderColour: string;
+    showAdvanced: boolean;
+    referencedCardDescriptions?: Record<string, string>;
     onPick: (choiceIndex: number) => void;
     onSkip: () => void;
 }
@@ -16,9 +19,17 @@ export const WinnerDraftModal: React.FC<WinnerDraftModalProps> = React.memo(({
     options,
     timeRemaining,
     boxBorderColour,
+    showAdvanced,
+    referencedCardDescriptions,
     onPick,
     onSkip,
 }) => {
+    const [activeIndex, setActiveIndex] = useState<number | null>(null);
+
+    useEffect(() => {
+        setActiveIndex(null);
+    }, [options]);
+
     if (!options || options.length === 0) return null;
 
     return (
@@ -41,7 +52,7 @@ export const WinnerDraftModal: React.FC<WinnerDraftModalProps> = React.memo(({
 
                 <div className={styles.winnerDraftOptions}>
                     {options.map((opt, index) => {
-                        const info = getSpecialCardInfo(opt.id, opt.description);
+                        const info = getSpecialCardInfo(opt.id, opt.description, opt.advancedDescription);
 
                         return (
                             <button
@@ -49,12 +60,19 @@ export const WinnerDraftModal: React.FC<WinnerDraftModalProps> = React.memo(({
                                 type="button"
                                 className={styles.winnerDraftOptionBtn}
                                 onClick={() => onPick(index)}
+                                onMouseEnter={() => setActiveIndex(index)}
+                                onMouseLeave={() => setActiveIndex(prev => (prev === index ? null : prev))}
+                                onFocus={() => setActiveIndex(index)}
+                                onBlur={() => setActiveIndex(prev => (prev === index ? null : prev))}
                             >
-                                <div className={styles.winnerDraftTooltip}>
-                                    <strong>{info.label}</strong>
-                                    <span className={styles.specialSelectionDesc}>{info.description}</span>
-                                    <SpecialCardMeta info={info} />
-                                </div>
+                                {activeIndex === index && (
+                                    <SpecialCardTooltip
+                                        info={info}
+                                        showAdvanced={showAdvanced}
+                                        variant="draft"
+                                        referencedCardDescriptions={referencedCardDescriptions}
+                                    />
+                                )}
                                 <PixelBox
                                     className={styles.winnerDraftOptionBox}
                                     innerClassName={styles.winnerDraftOptionInner}

@@ -1,0 +1,273 @@
+.overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.72);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 10500;
+    padding: 1rem;
+    box-sizing: border-box;
+    font-family: 'Jersey 10', sans-serif;
+    image-rendering: pixelated;
+}
+
+.modalOuter {
+    width: 100%;
+    max-width: 480px;
+    filter: drop-shadow(4px 4px 0px var(--box-shadow-colour, rgba(0, 0, 0, 0.8)));
+}
+
+.modalInner {
+    padding: 1.5rem 1.5rem 0.75rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    box-sizing: border-box;
+    color: var(--text-colour, #dcdcdc);
+    max-height: calc(100dvh - 2rem);
+    overflow-y: auto;
+}
+
+.header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 4px solid var(--light-box-colour, #505060);
+    padding-bottom: 0.5rem;
+}
+
+.title {
+    font-family: 'Jersey 15', sans-serif;
+    font-size: 2.5rem;
+    margin: 0;
+    color: var(--input-focus-colour, #fca311);
+    text-shadow: 2px 2px 0px var(--box-shadow-colour, rgba(0, 0, 0, 0.8));
+    line-height: 1;
+}
+
+.settingsList {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    background: var(--box-secondary-colour, #14141a);
+    border: 4px solid var(--light-box-colour, #505060);
+    padding: 0.75rem;
+    box-sizing: border-box;
+}
+
+.settingRow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    background: var(--background-colour, #2a2a35);
+    border: 2px solid var(--light-box-colour, #505060);
+    padding: 0.6rem 0.75rem;
+    box-sizing: border-box;
+}
+
+.settingInfo {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    min-width: 0;
+}
+
+.settingLabel {
+    font-family: 'Jersey 10', sans-serif;
+    font-size: 1.5rem;
+    color: var(--text-colour, #dcdcdc);
+    line-height: 1.1;
+}
+
+.settingDesc {
+    font-family: 'Jersey 10', sans-serif;
+    font-size: 1.2rem;
+    color: #b8bcc8;
+    line-height: 1.15;
+}
+
+.volumeControl {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    flex-shrink: 0;
+}
+
+.soundBtn {
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    padding: 0;
+    width: 32px;
+    height: 32px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: transform 0.1s;
+}
+
+.soundBtn:hover {
+    transform: scale(1.08);
+}
+
+.soundBtn img {
+    width: 32px;
+    height: 32px;
+    object-fit: contain;
+    image-rendering: pixelated;
+}
+
+.volumeSlider {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 130px;
+    height: 8px;
+    background: var(--light-box-colour, #505060);
+    outline: none;
+    border-radius: 0;
+    cursor: pointer;
+    filter: drop-shadow(2px 2px 0px var(--box-shadow-colour, rgba(0, 0, 0, 0.8)));
+    margin: 0;
+}
+
+.volumeSlider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 14px;
+    height: 14px;
+    background: var(--background-colour, #2a2a35);
+    border: 2px solid var(--border-colour, #dcdcdc);
+    border-radius: 0;
+    cursor: pointer;
+}
+
+.volumeSlider::-moz-range-thumb {
+    width: 14px;
+    height: 14px;
+    background: var(--background-colour, #2a2a35);
+    border: 2px solid var(--border-colour, #dcdcdc);
+    border-radius: 0;
+    cursor: pointer;
+}
+
+.volumeValue {
+    font-family: 'Jersey 10', sans-serif;
+    font-size: 1.5rem;
+    color: var(--input-focus-colour, #fca311);
+    min-width: 3.2rem;
+    text-align: right;
+    user-select: none;
+}
+
+.toggleBtn {
+    min-width: 68px;
+    padding: 0.25rem 0.75rem;
+    font-family: 'Jersey 10', sans-serif;
+    font-size: 1.5rem;
+    line-height: 1.1;
+    border: 2px solid var(--border-colour, #dcdcdc);
+    background: var(--button-colour, #3f3f4e);
+    color: var(--text-colour, #dcdcdc);
+    cursor: pointer;
+    box-shadow: 2px 2px 0px var(--box-shadow-colour, rgba(0, 0, 0, 0.8));
+    transition: transform 0.1s, box-shadow 0.1s;
+    flex-shrink: 0;
+}
+
+.toggleBtn:hover {
+    background: var(--light-box-colour, #505060);
+}
+
+.toggleBtnOn {
+    background: var(--secondary-button-colour, #4361ee);
+    color: #ffffff;
+}
+
+.toggleBtnOn:hover {
+    background: var(--secondary-button-hover-colour, #567df2);
+}
+
+.toggleBtn:active {
+    transform: translate(2px, 2px);
+    box-shadow: none;
+}
+
+.closeIconBtnWrapper {
+    box-sizing: border-box;
+    background: transparent;
+    border: none;
+    padding: 0;
+    cursor: pointer;
+    width: 26px;
+    height: 26px;
+    flex-shrink: 0;
+    transition: transform 0.1s;
+    filter: drop-shadow(3px 3px 0px var(--box-shadow-colour, rgba(0, 0, 0, 0.8)));
+}
+
+.closeIconBtnWrapper:hover {
+    transform: translate(2px, 2px);
+    filter: drop-shadow(1px 1px 0px var(--box-shadow-colour, rgba(0, 0, 0, 0.8)));
+}
+
+.closeIconBtnWrapper:active {
+    transform: translate(3px, 3px);
+    filter: drop-shadow(0px 0px 0px var(--box-shadow-colour, rgba(0, 0, 0, 0.8)));
+}
+
+.closeIconBtnInner {
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--tertiary-button-colour, #e53935);
+    box-sizing: border-box;
+}
+
+.closeIconBtnWrapper:hover .closeIconBtnInner {
+    background: var(--tertiary-button-hover-colour, #ff5252);
+}
+
+.closeIconImg {
+    width: 10px;
+    height: 10px;
+    object-fit: contain;
+    image-rendering: pixelated;
+}
+
+.footer {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 1rem;
+}
+
+.escHint {
+    font-family: 'Jersey 10', sans-serif;
+    font-size: 1.5rem;
+    color: #b8bcc8;
+    user-select: none;
+}
+
+@media (max-width: 520px) {
+    .settingRow {
+        flex-wrap: wrap;
+        gap: 0.6rem;
+    }
+
+    .volumeSlider {
+        width: 100px;
+    }
+}
+
+:global(:root[data-performance-mode="true"]) .modalOuter,
+:global(:root[data-performance-mode="true"]) .volumeSlider,
+:global(:root[data-performance-mode="true"]) .closeIconBtnWrapper,
+:global(:root[data-performance-mode="true"]) .closeIconBtnWrapper:hover,
+:global(:root[data-performance-mode="true"]) .closeIconBtnWrapper:active {
+    filter: none;
+}

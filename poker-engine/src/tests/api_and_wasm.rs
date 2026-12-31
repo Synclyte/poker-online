@@ -73,6 +73,24 @@ fn parse_action_and_enum_serde_wire_contracts_cover_valid_and_invalid_inputs() {
         serde_json::to_value(&MoveAction::HandSwapFailed).unwrap(),
         serde_json::json!({ "type": "handSwapFailed" })
     );
+
+    assert_eq!(ModifierDuration::from_expiry(ModifierExpiry::OnGameEnd), ModifierDuration::Game);
+    assert_eq!(ModifierDuration::from_expiry(ModifierExpiry::OnCardDraw { count: 1 }), ModifierDuration::Draws(1));
+    assert_eq!(ModifierDuration::from_expiry(ModifierExpiry::OnPlayerTurn { count: 2, player_id: 0 }), ModifierDuration::TurnRotations(2));
+    assert_eq!(ModifierDuration::from_expiry(ModifierExpiry::OnHandStart { count: 3 }), ModifierDuration::Hands(3));
+    assert_eq!(ModifierDuration::from_expiry(ModifierExpiry::OnHandEnd { count: 1 }), ModifierDuration::Hands(1));
+    for (duration, expected) in [
+        (ModifierDuration::WhileHeld, "Duration: While Held"),
+        (ModifierDuration::Game, "Duration: Game"),
+        (ModifierDuration::Draws(1), "Duration: 1 Draw"),
+        (ModifierDuration::Draws(2), "Duration: 2 Draws"),
+        (ModifierDuration::TurnRotations(1), "Duration: 1 Turn Rotation"),
+        (ModifierDuration::TurnRotations(2), "Duration: 2 Turn Rotations"),
+        (ModifierDuration::Hands(1), "Duration: 1 Hand"),
+        (ModifierDuration::Hands(3), "Duration: 3 Hands"),
+    ] {
+        assert_eq!(serde_json::to_value(duration).unwrap(), serde_json::json!(expected));
+    }
 }
 
 #[test]
@@ -110,8 +128,30 @@ fn special_card_catalog_json_is_complete_unique_and_roundtrips_through_parse_act
     }
 
     assert!(serde_json::from_str::<SpecialCard>("\"chipBoost\"").is_err());
-    assert!(SpecialCard::VendingMachine.def().base_description.contains("consumable"));
-    assert!(SpecialCard::SpecialSpread.def().base_description.contains("consumable"));
+    assert!(SpecialCard::VendingMachine.def().description.catalogue().contains("consumable"));
+    assert!(SpecialCard::SpecialSpread.def().description.catalogue().contains("consumable"));
+
+    for id in ["five_leaf_clover", "photocopier", "ante_up", "income_boost", "special_refunder"] {
+        let entry = entries.iter().find(|e| e["id"].as_str() == Some(id)).unwrap();
+        let adv = entry["advancedDescription"].as_str().expect("expected advancedDescription");
+        assert!(!adv.trim().is_empty(), "empty advancedDescription for {}", id);
+    }
+    let remove_entry = entries.iter().find(|e| e["id"].as_str() == Some("remove_card_community")).unwrap();
+    assert!(remove_entry.get("advancedDescription").is_none());
+
+    for (id, expected_tag) in [
+        ("blackjack", "Preflop Only"),
+        ("draft_star", "Preflop Only"),
+        ("special_spread", "Draft Only"),
+        ("special", "Secret"),
+        ("discard", "Secret"),
+        ("draw", "Secret"),
+    ] {
+        let entry = entries.iter().find(|e| e["id"].as_str() == Some(id)).unwrap();
+        assert_eq!(entry["tags"], serde_json::json!([expected_tag]), "unexpected tags for {}", id);
+    }
+    let chip_boost_entry = entries.iter().find(|e| e["id"].as_str() == Some("chip_boost")).unwrap();
+    assert!(chip_boost_entry.get("tags").is_none());
 }
 
 #[test]
@@ -134,6 +174,11 @@ fn view_game_state_enforces_privacy_is_turn_modifiers_and_all_turn_actions() {
     game.players[other_idx].special_cards = vec![SpecialCard::ChipBoost];
 
     let active_view = view_game_state(&game, active);
+    let active_json = serde_json::to_value(&active_view).unwrap();
+    let special_cards_json = active_json["players"][active_idx]["specialCards"].as_array().unwrap();
+    assert!(special_cards_json[0].get("advancedDescription").and_then(|v| v.as_str()).is_some());
+    assert!(special_cards_json[1].get("advancedDescription").and_then(|v| v.as_str()).is_some());
+    assert!(special_cards_json[2].get("advancedDescription").and_then(|v| v.as_str()).is_some());
     assert!(active_view.players[active_idx].is_turn);
     assert!(!active_view.players[other_idx].is_turn);
     assert!(active_view.players[active_idx].hole_cards.iter().all(|c| matches!(c, CardView::Visible { .. })));
@@ -173,7 +218,7 @@ fn view_game_state_enforces_privacy_is_turn_modifiers_and_all_turn_actions() {
     assert_eq!(fl_ta.special_cards_recyclable, vec![false, true]);
 
     // Held modifier views stay private to holder and excluded from public_modifier_views
-    assert!(active_view.modifiers.iter().any(|m| m.is_held && m.is_personal && m.icon == "cowboy_hat"));
+    assert!(active_view.modifiers.iter().any(|m| m.is_held && m.is_personal && m.icon == "cowboy_hat" && m.duration == ModifierDuration::WhileHeld));
     assert!(view_game_state(&game, other).modifiers.iter().all(|m| !m.is_held));
     assert!(public_modifier_views(&game).iter().all(|m| !m.is_held && !m.is_personal));
 

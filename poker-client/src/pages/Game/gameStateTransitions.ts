@@ -258,6 +258,7 @@ export function buildClearedNewHandState({
         highestBet: 0,
         winnerDraftOptions: null,
         winnerDraftPendingPlayers: [],
+        referencedCardDescriptions: isNewGame ? undefined : nextState.referencedCardDescriptions,
         modifiers: carryOverModifiers,
         deckCards: (nextState.deckCards ?? 52) + deckCardsDealtInBatch,
         players: nextState.players.map(nextP => {
@@ -567,6 +568,7 @@ export function mergeDisplayedModifiers(
                 m.duration === old.duration &&
                 m.imgSrc === old.imgSrc &&
                 m.isHeld === old.isHeld &&
+                m.rarity === old.rarity &&
                 Boolean(m.isRemoving) === Boolean(old.isRemoving)
             );
         })

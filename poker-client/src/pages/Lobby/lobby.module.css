@@ -24,6 +24,7 @@
     position: relative;
     width: 100%;
     min-height: 100vh;
+    min-height: 100dvh;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -31,7 +32,7 @@
     font-family: 'Jersey 10', sans-serif;
     overflow: hidden;
     image-rendering: pixelated;
-    padding: 1rem;
+    padding: clamp(0.5rem, 1vh, 1rem) clamp(0.5rem, 1.2vw, 1rem) calc(var(--action-hud-height) + clamp(0.8rem, 1.6vh, 1.8rem));
 }
 
 .canvasPlaceholder {
@@ -54,17 +55,17 @@
     position: relative;
     z-index: 10;
     width: 100%;
-    max-width: 1200px;
+    max-width: 1020px;
     filter: drop-shadow(4px 4px 0px var(--box-shadow-colour));
     -webkit-transform: translateZ(0);
     transform: translateZ(0);
 }
 
 .lobbyInner {
-    padding: 1.5rem;
+    padding: clamp(0.75rem, 1.5vw, 1.25rem);
     display: flex;
     flex-direction: column;
-    gap: 1rem;
+    gap: clamp(0.5rem, 1vh, 0.85rem);
 }
 
 .header {
@@ -80,16 +81,20 @@
 .title {
     font-family: 'Jersey 15', sans-serif;
     margin: 0;
-    font-size: 2.5rem;
+    font-size: var(--fs-xl);
     text-shadow: 2px 2px 0px var(--box-shadow-colour);
     color: var(--input-focus-colour);
     white-space: nowrap;
 }
 
 .roomCode {
-    font-size: 1.5rem;
+    font-size: var(--fs-md);
     white-space: nowrap;
     margin-left: auto;
+}
+
+.mobileTabBar {
+    display: none;
 }
 
 .splitLayout {
@@ -98,97 +103,9 @@
     gap: 1.5rem;
 }
 
-@media (max-width: 1024px) {
-    .container {
-        padding: 0.5rem;
-    }
-
-    .lobbyInner {
-        padding: 1rem;
-        gap: 0.75rem;
-    }
-
-    .header {
-        padding-bottom: 0.35rem;
-    }
-
-    .title {
-        font-size: 2.5rem;
-    }
-
-    .roomCode {
-        font-size: 1.5rem;
-    }
-
-    .panelTitle,
-    .columnHeader {
-        font-size: 2rem;
-    }
-
-    .splitLayout,
-    .configColumns {
-        gap: 0.75rem;
-    }
-
-    .overviewScrollable,
-    .botFormStack,
-    .playerList,
-    .columnScrollContainer {
-        height: 300px;
-        padding: 0.3rem;
-        gap: 0.25rem;
-    }
-
-    .formStack {
-        gap: 0.5rem;
-    }
-
-    .formGroupRow {
-        gap: 0.3rem;
-    }
-
-    .btnInner {
-        padding: 0.5rem;
-        font-size: 1.5rem;
-        white-space: nowrap;
-    }
-
-    .summaryRow,
-    .playerItem {
-        padding: 0.5rem;
-        font-size: 1.5rem;
-    }
-
-    .playerName,
-    .playerRole,
-    .summaryKey,
-    .summaryVal {
-        font-size: 1.5rem;
-    }
-}
-
-@media (max-width: 768px) {
-    .splitLayout,
-    .configColumns {
-        grid-template-columns: 1fr;
-    }
-
-    .panelTitle,
-    .columnHeader {
-        font-size: 2rem;
-    }
-
-    .overviewScrollable,
-    .botFormStack,
-    .playerList,
-    .columnScrollContainer {
-        height: 260px;
-    }
-}
-
 .panelTitle,
 .columnHeader {
-    font-size: 2rem;
+    font-size: var(--fs-lg);
     margin: 0;
     font-family: 'Jersey 15', sans-serif;
     color: var(--input-focus-colour);
@@ -208,7 +125,7 @@
     background: var(--box-secondary-colour);
     padding: 0.5rem;
     border: 4px solid var(--light-box-colour);
-    height: 340px;
+    height: clamp(210px, 42dvh, 320px);
     box-sizing: border-box;
     overflow-y: auto;
     scrollbar-width: thin;
@@ -234,9 +151,9 @@
     justify-content: space-between;
     align-items: center;
     background: var(--background-colour);
-    padding: 0.4rem;
+    padding: 0.3rem 0.5rem;
     border: 2px solid var(--light-box-colour);
-    font-size: 1.5rem;
+    font-size: var(--fs-md);
 }
 
 .summaryKey {
@@ -254,8 +171,8 @@
     background: var(--box-secondary-colour);
     padding: 0.75rem;
     border: 4px solid var(--light-box-colour);
-    min-height: 385px;
-    height: 100%;
+    min-height: 0;
+    height: clamp(230px, 46dvh, 350px);
     box-sizing: border-box;
     overflow-y: auto;
     scrollbar-width: thin;
@@ -292,7 +209,7 @@
 .columnScrollContainer {
     display: flex;
     flex-direction: column;
-    height: 340px;
+    height: clamp(210px, 42dvh, 320px);
     box-sizing: border-box;
     overflow-y: auto;
     padding-right: 0.5rem;
@@ -322,7 +239,7 @@
 
 .columnHeader {
     font-family: 'Jersey 10', sans-serif;
-    font-size: 1.5rem;
+    font-size: var(--fs-md);
     color: var(--input-focus-colour);
     border-bottom: 2px solid var(--light-box-colour);
     padding-bottom: 0.25rem;
@@ -344,7 +261,7 @@
 }
 
 .formGroup label {
-    font-size: 1.5rem;
+    font-size: var(--fs-md);
 }
 
 .inputOuter {
@@ -360,7 +277,7 @@
 
 .inputInner {
     background: var(--box-colour);
-    padding: 0.5rem;
+    padding: clamp(0.25rem, 0.4vh, 0.4rem) 0.5rem;
     display: flex;
     align-items: center;
 }
@@ -368,7 +285,7 @@
 .formControl {
     box-sizing: border-box;
     background: transparent;
-    font-size: 1.25rem;
+    font-size: var(--fs-md);
     font-family: 'Jersey 10', sans-serif;
     border: none;
     outline: none;
@@ -442,6 +359,18 @@ select.formControl option {
     background: var(--light-box-colour);
 }
 
+.mobileTabBtn {
+    padding-inline: 0.25rem;
+}
+
+.mobileTabBtnActive {
+    background: var(--secondary-button-colour);
+}
+
+.btnWrapper:hover:not(:disabled) .mobileTabBtnActive {
+    background: var(--secondary-button-hover-colour);
+}
+
 .btnPrimary {
     background: var(--secondary-button-colour);
 }
@@ -465,7 +394,7 @@ select.formControl option {
     background: var(--box-secondary-colour);
     padding: 0.5rem;
     border: 4px solid var(--light-box-colour);
-    height: 340px;
+    height: clamp(210px, 42dvh, 320px);
     box-sizing: border-box;
     overflow-y: auto;
     scrollbar-width: thin;
@@ -491,7 +420,7 @@ select.formControl option {
     justify-content: space-between;
     align-items: center;
     background: var(--background-colour);
-    padding: 0.4rem 0.6rem;
+    padding: 0.3rem 0.5rem;
     border: 2px solid var(--light-box-colour);
 }
 
@@ -501,11 +430,11 @@ select.formControl option {
 }
 
 .playerName {
-    font-size: 1.5rem;
+    font-size: var(--fs-md);
 }
 
 .playerRole {
-    font-size: 1.5rem;
+    font-size: var(--fs-sm);
     font-family: 'Jersey 10', monospace;
     color: var(--input-focus-colour);
 }
@@ -538,4 +467,124 @@ select.formControl option {
     color: var(--input-focus-colour);
     font-size: 1rem;
     padding: 0 1rem;
+}
+
+.settingsCornerWrapper {
+    position: absolute;
+    bottom: clamp(0.4rem, 0.8vh, 0.9rem);
+    right: clamp(0.6rem, 1.2vw, 1.2rem);
+    display: flex;
+    align-items: center;
+    min-height: var(--action-hud-height, calc(clamp(0.3rem, 0.55vh, 0.6rem) * 2 + var(--fs-md, clamp(1.05rem, 1.2vw + 0.85vh, 1.5rem)) * 1.4 + 8px));
+    z-index: 100;
+}
+
+.btnWrapper.settingsCornerBtn {
+    width: auto;
+}
+
+.settingsCornerBtnInner {
+    background: var(--button-colour);
+    padding: clamp(0.25rem, 0.45vh, 0.6rem) clamp(0.5rem, 0.85vw, 1.25rem);
+    font-size: var(--fs-md);
+    font-family: 'Jersey 10', sans-serif;
+    text-align: center;
+    color: var(--text-colour);
+    white-space: nowrap;
+    box-sizing: border-box;
+}
+
+.btnWrapper:hover:not(:disabled) .settingsCornerBtnInner {
+    background: var(--light-box-colour);
+}
+
+.settingsIconImg {
+    display: none;
+    width: 16px;
+    height: 16px;
+    object-fit: contain;
+    image-rendering: pixelated;
+}
+
+@media (max-width: 1024px) {
+    .header {
+        padding-bottom: 0.35rem;
+    }
+
+    .splitLayout,
+    .configColumns {
+        gap: 0.75rem;
+    }
+
+    .overviewScrollable,
+    .botFormStack,
+    .playerList,
+    .columnScrollContainer {
+        padding: 0.35rem;
+        gap: 0.25rem;
+    }
+
+    .formStack {
+        gap: 0.5rem;
+    }
+
+    .formGroupRow {
+        gap: 0.3rem;
+    }
+}
+
+@media (max-width: 768px) {
+    .lobbyOuter {
+        max-width: min(460px, 100%);
+    }
+
+    .mobileTabBar {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 0.4rem;
+    }
+
+    .formStack.mobileHidden {
+        display: none;
+    }
+
+    .splitLayout,
+    .configColumns {
+        grid-template-columns: 1fr;
+    }
+
+    .overviewScrollable,
+    .botFormStack,
+    .playerList,
+    .columnScrollContainer {
+        height: clamp(200px, 42dvh, 280px);
+    }
+}
+
+@media (max-width: 599.98px) {
+    .settingsCornerBtnInner {
+        width: 32px;
+        height: 32px;
+        padding: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    .settingsBtnLabel {
+        display: none;
+    }
+
+    .settingsIconImg {
+        display: block;
+    }
+}
+
+:global(:root[data-performance-mode="true"]) .lobbyOuter,
+:global(:root[data-performance-mode="true"]) .btnWrapper,
+:global(:root[data-performance-mode="true"]) .btnWrapper:hover:not(:disabled),
+:global(:root[data-performance-mode="true"]) .btnWrapper:active:not(:disabled),
+:global(:root[data-performance-mode="true"]) .btnWrapper:disabled,
+:global(:root[data-performance-mode="true"]) .inputOuter {
+    filter: none;
 }

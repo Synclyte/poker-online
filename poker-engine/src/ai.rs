@@ -740,7 +740,8 @@ impl AI {
                 / 99.0;
             let hash_noise = (mix - 0.5) * 0.50 * self.profile.randomness;
 
-            let total = rarity_score + held_bonus + role_affinity + hash_noise;
+            let incubator_penalty = if card == SpecialCard::Incubator { -0.85 } else { 0.0 };
+            let total = rarity_score + held_bonus + role_affinity + hash_noise + incubator_penalty;
             if total > best_score {
                 best_score = total;
                 best_idx = idx;
@@ -1063,13 +1064,14 @@ impl AI {
                                     let is_late_match = !game.endless_mode
                                         && game.ctx.round_limit > 0
                                         && game.games_played * 4 >= game.ctx.round_limit * 3;
-                                    let late_bonus = if is_late_match
-                                        && matches!(
-                                            card,
-                                            SpecialCard::PermanentMagnet
-                                                | SpecialCard::Overdrafter
-                                                | SpecialCard::ScavengerArm
-                                        )
+                                    let late_bonus = if matches!(card, SpecialCard::Incubator)
+                                        || (is_late_match
+                                            && matches!(
+                                                card,
+                                                SpecialCard::PermanentMagnet
+                                                    | SpecialCard::Overdrafter
+                                                    | SpecialCard::ScavengerArm
+                                            ))
                                     {
                                         LATE_SCALING_HELD_DISCARD_BONUS
                                     } else {
@@ -1250,6 +1252,21 @@ impl AI {
                 if eval.effective_strength >= floor {
                     let score = 0.45 + 0.25 * p.aggression + 0.18 * eval.effective_strength;
                     (None, None, score.clamp(0.1, 0.92))
+                } else {
+                    return None;
+                }
+            }
+            SpecialCard::Appraiser => {
+                let cost = special::appraiser_cost(game);
+                let total_pot = game.pots.iter().map(|pt| pt.amount).sum::<i32>() + game.round_pool;
+                let floor = 0.74 - 0.22 * p.aggression + 0.10 * p.caution - if at_capacity { 0.14 } else { 0.0 };
+                if special::can_use_appraiser(game, player_index)
+                    && player.chips >= cost.saturating_mul(2)
+                    && total_pot >= cost.saturating_mul(4)
+                    && eval.effective_strength >= floor
+                {
+                    let score = 0.42 + 0.24 * p.aggression + 0.18 * eval.effective_strength;
+                    (None, None, score.clamp(0.1, 0.90))
                 } else {
                     return None;
                 }

@@ -1,5 +1,9 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { buildSpecialCardInfo, parseCardString } from '../src/pages/Game/cardUtils';
+import {
+    buildSpecialCardInfo,
+    parseCardString,
+    shouldShowAdvancedDescription,
+} from '../src/pages/Game/cardUtils';
 import {
     getSpecialCardMetadata,
     hasSpecialCardCatalog,
@@ -151,6 +155,71 @@ describe('specialCardCatalog & buildSpecialCardInfo', () => {
             isUsableHeld: false,
             playAnimation: 'center',
         });
+    });
+
+    it('forwards advancedDescription when present and omits it when absent', () => {
+        setSpecialCardCatalog([
+            {
+                id: 'five_leaf_clover',
+                label: '5 Leaf Clover',
+                description: 'Lucky',
+                advancedDescription: '+25% special card luck per copy (additive stacking)',
+                rarity: 'uncommon',
+                target: 'none',
+                isHeld: true,
+                isUsableHeld: false,
+                playAnimation: 'none',
+            },
+            {
+                id: 'remove_card_community',
+                label: 'Remove Community',
+                description: 'Removes a selected community card',
+                rarity: 'uncommon',
+                target: 'communityCard',
+                isHeld: false,
+                isUsableHeld: false,
+                playAnimation: 'center',
+            },
+        ]);
+
+        const clover = buildSpecialCardInfo('five_leaf_clover');
+        expect(clover.advancedDescription).toBe('+25% special card luck per copy (additive stacking)');
+
+        const cloverDynamic = buildSpecialCardInfo(
+            'five_leaf_clover',
+            'Dynamic desc',
+            undefined,
+            'Dynamic advanced {val:+25%}',
+        );
+        expect(cloverDynamic.description).toBe('Dynamic desc');
+        expect(cloverDynamic.advancedDescription).toBe('Dynamic advanced {val:+25%}');
+
+        const removeCard = buildSpecialCardInfo('remove_card_community');
+        expect('advancedDescription' in removeCard).toBe(false);
+
+        setSpecialCardCatalog([
+            {
+                id: 'blackjack',
+                label: 'Blackjack',
+                description: 'Blackjack mode',
+                tags: ['Preflop Only', 'Draft Only'],
+                rarity: 'rare',
+                target: 'none',
+                isHeld: false,
+                isUsableHeld: false,
+                playAnimation: 'center',
+            },
+        ]);
+        expect(buildSpecialCardInfo('blackjack').tags).toEqual(['Preflop Only', 'Draft Only']);
+        expect('tags' in buildSpecialCardInfo('chip_boost')).toBe(false);
+    });
+
+    it('evaluates shouldShowAdvancedDescription accurately', () => {
+        expect(shouldShowAdvancedDescription(true, 'Extra details')).toBe(true);
+        expect(shouldShowAdvancedDescription(false, 'Extra details')).toBe(false);
+        expect(shouldShowAdvancedDescription(true, undefined)).toBe(false);
+        expect(shouldShowAdvancedDescription(true, '')).toBe(false);
+        expect(shouldShowAdvancedDescription(true, '   ')).toBe(false);
     });
 });
 
