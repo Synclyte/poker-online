@@ -45,6 +45,7 @@ pub enum GameError {
     HeldCardNotUsable,
     PreflopOnly,
     VendingOutOfStock,
+    AppraiserNoUses,
     NotEnoughChips,
     NoCardToMimic,
 }
@@ -75,6 +76,7 @@ impl fmt::Display for GameError {
             Self::HeldCardNotUsable => "Held special cards cannot be played directly",
             Self::PreflopOnly => "This special card can only be played during preflop",
             Self::VendingOutOfStock => "The vending machine is out of stock",
+            Self::AppraiserNoUses => "Appraiser has no uses remaining",
             Self::NotEnoughChips => "Not enough chips",
             Self::NoCardToMimic => "No consumable special card has been played yet",
         };
@@ -92,6 +94,7 @@ impl GameError {
             | Self::HeldCardNotUsable
             | Self::PreflopOnly
             | Self::VendingOutOfStock
+            | Self::AppraiserNoUses
             | Self::NotEnoughChips
             | Self::NoCardToMimic => ErrorType::Warning,
             _ => ErrorType::Error
@@ -776,8 +779,7 @@ impl Game {
     pub fn force_remove_player(&mut self, player_id: usize) -> Result<(), GameError> {
         if let Ok(player_index) = self.get_player_index(player_id) {
             self.players.remove(player_index);
-            let expired = self.special.modifiers.remove_player_modifiers(player_id);
-            special::clear_modifier_effects(expired, self);
+            special::remove_player(player_id, self);
             if self.players.is_empty() {
                 self.turn_index = 0;
                 self.dealer_index = 0;
@@ -1896,6 +1898,7 @@ impl Game {
             if bypass_limit || self.players[idx].special_cards.len() < self.player_special_card_limit(idx) {
                 self.players[idx].special_cards.push(card);
                 special::on_event(GameEvent::SpecialReceived { player_id, card }, self, events);
+                special::on_event(GameEvent::DraftPicked { player_id }, self, events);
                 events.push(MoveEvent {
                     actor_id: Some(player_id),
                     action: MoveAction::DealSpecial {
@@ -1905,6 +1908,7 @@ impl Game {
                     private: false,
                 });
             } else {
+                special::on_event(GameEvent::DraftSkipped { player_id }, self, events);
                 events.push(MoveEvent {
                     actor_id: Some(player_id),
                     action: MoveAction::DraftSkippedFull,
@@ -1951,6 +1955,7 @@ impl Game {
             }
 
             if self.players[idx].special_cards.len() >= self.player_special_card_limit(idx) {
+                special::on_event(GameEvent::DraftSkipped { player_id }, self, events);
                 events.push(MoveEvent {
                     actor_id: Some(player_id),
                     action: MoveAction::DraftSkippedFull,
@@ -2030,11 +2035,14 @@ impl Game {
 
         self.pending_drafts.remove(pos);
 
+        let mut events = Vec::new();
+        special::on_event(GameEvent::DraftSkipped { player_id }, self, &mut events);
+
         if self.round == Round::WinnerDraft && self.pending_drafts.is_empty() {
             self.round = Round::Showdown;
         }
 
-        Ok(Vec::new())
+        Ok(events)
     }
 
     pub(crate) fn timeout_winner_draft(&mut self) -> Vec<MoveEvent> {

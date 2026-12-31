@@ -1418,6 +1418,9 @@ fn card_descriptions_and_modifier_views_cover_all_dynamic_cards() {
         SpecialCard::ChipSapling,
         SpecialCard::CowboyHat,
         SpecialCard::VendingMachine,
+        SpecialCard::CardDisassembler,
+        SpecialCard::Incubator,
+        SpecialCard::Appraiser,
         SpecialCard::DraftStar,
         SpecialCard::CardMimic,
     ] {
@@ -1476,6 +1479,9 @@ fn card_descriptions_and_modifier_views_cover_all_dynamic_cards() {
         SpecialCard::Recycler,
         SpecialCard::ScavengerArm,
         SpecialCard::VendingMachine,
+        SpecialCard::CardDisassembler,
+        SpecialCard::Incubator,
+        SpecialCard::Appraiser,
         SpecialCard::CardMimic,
     ];
     // Age ChipSapling to minimum floor so both non-min and min descriptions are covered
@@ -1534,6 +1540,8 @@ fn card_descriptions_and_modifier_views_cover_all_dynamic_cards() {
     assert!(p0_view.modifiers.iter().any(|m| m.icon == "special_refunder" && m.is_held));
     assert!(p0_view.modifiers.iter().any(|m| m.icon == "electromagnet" && m.is_held));
     assert!(p0_view.modifiers.iter().any(|m| m.icon == "scavenger_arm" && m.is_held));
+    assert!(p0_view.modifiers.iter().any(|m| m.icon == "card_disassembler" && m.is_held));
+    assert!(p0_view.modifiers.iter().any(|m| m.icon == "incubator" && m.is_held));
     assert!(p1_view.modifiers.iter().any(|m| m.icon == "reveal_card" && m.description.contains("was revealed")));
     assert!(!public_modifier_views(&game).is_empty());
 }
@@ -1704,6 +1712,28 @@ fn card_descriptions_reflect_single_source_balance_constants() {
             vec![
                 format!("{}x", format_multiplier(VENDING_MACHINE_COST_BLIND_MULT)),
                 format!("+{}", VENDING_MACHINE_RESTOCK_PER_COPY),
+            ],
+        ),
+        (
+            SpecialCard::CardDisassembler,
+            vec![format!("{}x", format_multiplier(CARD_DISASSEMBLER_BLIND_MULT))],
+        ),
+        (
+            SpecialCard::Incubator,
+            vec![
+                format!("+{}%", INCUBATOR_LUCK_PERCENT_PER_SKIP),
+                format!("+{}", INCUBATOR_OPTIONS_PER_SKIP),
+            ],
+        ),
+        (
+            SpecialCard::Appraiser,
+            vec![
+                format!("{}x", format_multiplier(APPRAISER_COST_BLIND_MULT)),
+                format!("{}x", format_multiplier(APPRAISER_POT_MULTIPLIER)),
+                format_plural(APPRAISER_RECHARGE_HANDS, "hand", "hands"),
+                format!("+{}", APPRAISER_REFILL_PER_COPY),
+                format!("{{val:{}}}", APPRAISER_CAPACITY_PER_COPY),
+                format!("{{val:{}}}", APPRAISER_INITIAL_USES),
             ],
         ),
     ];
@@ -1962,4 +1992,251 @@ fn loss_insurance_clears_on_zero_bet_fold_and_force_remove_cleans_reveal_card() 
     assert!(!rm_viewer.special.active_modifiers().iter().any(|m| matches!(m.effect, ModifierEffect::RevealCard { .. })));
     let p2_idx_after = rm_viewer.get_player_index(2).unwrap();
     assert!(!rm_viewer.players[p2_idx_after].card_visibility[0].contains(&0));
+}
+
+#[test]
+fn card_disassembler_pays_on_discard_recycle_and_stacks_linearly() {
+    // 1. Two copies + IncomeBoost scale payout linearly on true discard
+    let mut game = TestGameBuilder::new().humans(2).blind_size(20).special_limit(5).started();
+    let p0 = game.get_current_turn_player_id();
+    let p1 = game.players.iter().find(|p| p.id != p0).unwrap().id;
+    let p0_idx = game.get_player_index(p0).unwrap();
+    let p1_idx = game.get_player_index(p1).unwrap();
+    game.players[p0_idx].special_cards = vec![
+        SpecialCard::CardDisassembler,
+        SpecialCard::CardDisassembler,
+        SpecialCard::IncomeBoost,
+        SpecialCard::DrawHeart,
+    ];
+    let expected_boosted = apply_chip_gain_multiplier(&game, p0_idx, card_disassembler_payout(&game) * 2);
+    let chips_before = game.players[p0_idx].chips;
+    let ev = discard_special(&mut game, p0, 3).unwrap();
+    assert_eq!(game.players[p0_idx].chips, chips_before + expected_boosted);
+    assert!(ev.iter().any(|e| matches!(e.action, MoveAction::GainChips { amount, after_showdown: false } if amount == expected_boosted)));
+
+    // 2. Opponent discarding does not pay p0's CardDisassembler
+    game.players[p1_idx].special_cards = vec![SpecialCard::DrawHeart];
+    game.player_move(p0, Action::Call).unwrap();
+    let p0_after_call = game.players[p0_idx].chips;
+    discard_special(&mut game, p1, 0).unwrap();
+    assert_eq!(game.players[p0_idx].chips, p0_after_call);
+
+    // 3. Recycling via Recycler also triggers CardDisassembler
+    let mut rec = TestGameBuilder::new().humans(2).blind_size(20).special_limit(4).started();
+    let r0 = rec.get_current_turn_player_id();
+    let r0_idx = rec.get_player_index(r0).unwrap();
+    rec.players[r0_idx].special_cards = vec![
+        SpecialCard::CardDisassembler,
+        SpecialCard::Recycler,
+        SpecialCard::DrawHeart,
+    ];
+    let expected_rec = card_disassembler_payout(&rec);
+    let rec_chips_before = rec.players[r0_idx].chips;
+    discard_special(&mut rec, r0, 2).unwrap();
+    assert_eq!(rec.players[r0_idx].chips, rec_chips_before + expected_rec);
+    assert_eq!(rec.players[r0_idx].special_cards.len(), 3);
+}
+
+#[test]
+fn incubator_stacks_on_manual_and_full_skips_persists_if_discarded_and_resets_on_pick() {
+    let mut game = TestGameBuilder::new().humans(2).blind_size(20).special_limit(4).started();
+    let p0 = game.get_current_turn_player_id();
+    let p0_idx = game.get_player_index(p0).unwrap();
+    game.players[p0_idx].special_cards = vec![SpecialCard::Incubator, SpecialCard::Incubator];
+
+    // 1. Manual skip with 2 copies adds +100% luck and +2 options
+    game.round = Round::WinnerDraft;
+    game.pending_drafts = vec![WinnerDraft {
+        player_id: p0,
+        options: vec![SpecialCard::ChipBoost, SpecialCard::DrawHeart, SpecialCard::Joker],
+        bypass_limit: false,
+    }];
+    game.skip_winner_draft(p0).unwrap();
+    assert_eq!(
+        game.special.incubator_bonus(p0),
+        IncubatorBonus { luck_percent: 100, extra_options: 2 }
+    );
+    assert_eq!(player_winner_draft_size(&game, p0), BASE_WINNER_DRAFT_SIZE + 2);
+    assert!((game.special.draft_luck_multiplier_for_player(Some(p0)) - 2.0).abs() < 1e-9);
+    assert!((game.special.draft_luck_multiplier_for_player(None) - 1.0).abs() < 1e-9);
+
+    // 2. Full-slot auto-skip stacks again even after filling slots (grant_drafted_card & prepare_winner_drafts)
+    game.players[p0_idx].special_cards.push(SpecialCard::ChipBoost);
+    game.players[p0_idx].special_cards.push(SpecialCard::DrawHeart);
+    let mut skip_ev = Vec::new();
+    game.grant_drafted_card(p0, SpecialCard::Joker, false, &mut skip_ev);
+    assert!(skip_ev.iter().any(|e| matches!(e.action, MoveAction::DraftSkippedFull)));
+    assert_eq!(
+        game.special.incubator_bonus(p0),
+        IncubatorBonus { luck_percent: 200, extra_options: 4 }
+    );
+
+    // 3. prepare_winner_drafts auto-skip also stacks
+    let mut prep_ev = Vec::new();
+    game.prepare_winner_drafts(&[p0], 500, 2000, false, &mut prep_ev);
+    assert!(prep_ev.iter().any(|e| matches!(e.action, MoveAction::DraftSkippedFull)));
+    assert_eq!(
+        game.special.incubator_bonus(p0),
+        IncubatorBonus { luck_percent: 300, extra_options: 6 }
+    );
+
+    // 4. Discarding all Incubators keeps banked bonus and surfaces Next Draft personal modifier
+    game.round = Round::Preflop;
+    discard_special(&mut game, p0, 0).unwrap();
+    discard_special(&mut game, p0, 0).unwrap();
+    assert_eq!(
+        game.special.incubator_bonus(p0),
+        IncubatorBonus { luck_percent: 300, extra_options: 6 }
+    );
+    let view = view_game_state(&game, p0);
+    assert!(view.modifiers.iter().any(|m| {
+        m.icon == "incubator"
+            && !m.is_held
+            && m.is_personal
+            && m.duration == ModifierDuration::NextDraft
+    }));
+
+    // 5. ScavengerArm also receives Incubator extra options
+    game.players[p0_idx].special_cards = vec![SpecialCard::ScavengerArm];
+    assert_eq!(player_scavenger_draft_size(&game, p0), SCAVENGER_BASE_OPTIONS + 6);
+
+    // 6. Picking a draft option consumes and resets Incubator bonus
+    game.round = Round::WinnerDraft;
+    game.pending_drafts = vec![WinnerDraft {
+        player_id: p0,
+        options: vec![SpecialCard::ChipBoost, SpecialCard::DrawHeart],
+        bypass_limit: false,
+    }];
+    game.pick_winner_draft(p0, 0).unwrap();
+    assert_eq!(game.special.incubator_bonus(p0), IncubatorBonus::default());
+    assert!(!view_game_state(&game, p0).modifiers.iter().any(|m| m.icon == "incubator"));
+}
+
+#[test]
+fn appraiser_pays_into_pot_multiplies_payout_and_recharges_incrementally() {
+    let mut game = TestGameBuilder::new().humans(2).blind_size(20).special_limit(4).started();
+    let p0 = game.get_current_turn_player_id();
+    let p1 = game.players.iter().find(|p| p.id != p0).unwrap().id;
+    let p0_idx = game.get_player_index(p0).unwrap();
+
+    // 1. Receiving first copy starts with APPRAISER_INITIAL_USES out of APPRAISER_CAPACITY_PER_COPY (1/2)
+    let mut recv_ev = Vec::new();
+    let cap1 = appraiser_max_uses(1);
+    give_special_card(SpecialCard::Appraiser, 1, true, p0, &mut game, &mut recv_ev).unwrap();
+    assert_eq!(game.special.appraiser_state(p0), AppraiserState { uses: APPRAISER_INITIAL_USES, hands_since_recharge: 0 });
+    assert_eq!(cap1, APPRAISER_CAPACITY_PER_COPY);
+    assert_eq!(SpecialCard::Appraiser.def().play_animation, PlayAnimation::Click);
+    let init_desc = describe_card(
+        SpecialCard::Appraiser,
+        DescribeContext::Hand { game: &game, player_idx: p0_idx, slot_idx: 0 },
+    ).unwrap();
+    assert!(
+        init_desc.contains(&format!("{}/{}", APPRAISER_INITIAL_USES, cap1))
+            && init_desc.contains(&format!("+{}", APPRAISER_REFILL_PER_COPY)),
+        "unexpected initial hand desc: {}", init_desc
+    );
+
+    // 2. Using Appraiser pays appraiser_cost(&game) into pot, grants APPRAISER_POT_MULTIPLIER, and exhausts initial use
+    let cost = appraiser_cost(&game);
+    let chips_before = game.players[p0_idx].chips;
+    let pot_before = game.pots.iter().map(|p| p.amount).sum::<i32>() + game.round_pool;
+    let use_ev = play_special(&mut game, p0, SpecialCard::Appraiser).unwrap();
+    assert_eq!(game.players[p0_idx].chips, chips_before - cost);
+    let pot_after = game.pots.iter().map(|p| p.amount).sum::<i32>() + game.round_pool;
+    assert_eq!(pot_after, pot_before + cost);
+    assert!((game.special.pot_multiplier() - APPRAISER_POT_MULTIPLIER).abs() < 1e-9);
+    assert!(use_ev.iter().any(|e| !e.private && matches!(e.action, MoveAction::LoseChips { amount, target_slot: Some(0) } if amount == cost)));
+    assert!(use_ev.iter().any(|e| !e.private && matches!(e.action, MoveAction::AddPot { amount } if amount == cost)));
+    assert_eq!(game.special.appraiser_state(p0).uses, 0);
+    assert_eq!(play_special(&mut game, p0, SpecialCard::Appraiser).unwrap_err(), GameError::AppraiserNoUses);
+
+    // 3. HandStarted recharges incrementally on 1 copy (0/2 -> 1/2 -> 2/2) and stays capped at 2/2
+    let mut noop_ev = Vec::new();
+    for _ in 0..(APPRAISER_RECHARGE_HANDS - 1) {
+        on_event(GameEvent::HandStarted, &mut game, &mut noop_ev);
+    }
+    assert_eq!(
+        game.special.appraiser_state(p0),
+        AppraiserState { uses: 0, hands_since_recharge: APPRAISER_RECHARGE_HANDS - 1 }
+    );
+    let hand_desc = describe_card(
+        SpecialCard::Appraiser,
+        DescribeContext::Hand { game: &game, player_idx: p0_idx, slot_idx: 0 },
+    ).unwrap();
+    assert!(
+        hand_desc.contains(&format!("0/{}", cap1))
+            && hand_desc.contains(&format!("+{}", APPRAISER_REFILL_PER_COPY))
+            && hand_desc.contains(&format_plural(1, "hand", "hands")),
+        "unexpected recharging hand desc: {}", hand_desc
+    );
+    on_event(GameEvent::HandStarted, &mut game, &mut noop_ev);
+    assert_eq!(game.special.appraiser_state(p0), AppraiserState { uses: APPRAISER_REFILL_PER_COPY, hands_since_recharge: 0 });
+    for _ in 0..APPRAISER_RECHARGE_HANDS {
+        on_event(GameEvent::HandStarted, &mut game, &mut noop_ev);
+    }
+    assert_eq!(game.special.appraiser_state(p0), AppraiserState { uses: cap1, hands_since_recharge: 0 });
+    on_event(GameEvent::HandStarted, &mut game, &mut noop_ev);
+    assert_eq!(game.special.appraiser_state(p0), AppraiserState { uses: cap1, hands_since_recharge: 0 });
+
+    // 4. Adding a 2nd copy bumps max to 4 and adds +1 immediate use (2/2 -> 3/4)
+    let cap2 = appraiser_max_uses(2);
+    give_special_card(SpecialCard::Appraiser, 1, true, p0, &mut game, &mut noop_ev).unwrap();
+    assert_eq!(cap2, APPRAISER_CAPACITY_PER_COPY * 2);
+    assert_eq!(game.special.appraiser_state(p0), AppraiserState { uses: cap1 + APPRAISER_INITIAL_USES, hands_since_recharge: 0 });
+
+    // 5. Spending uses stacks pot_multiplier multiplicatively down to 0/4
+    play_special(&mut game, p0, SpecialCard::Appraiser).unwrap();
+    assert!((game.special.pot_multiplier() - APPRAISER_POT_MULTIPLIER.powi(2)).abs() < 1e-9);
+    play_special(&mut game, p0, SpecialCard::Appraiser).unwrap();
+    assert!((game.special.pot_multiplier() - APPRAISER_POT_MULTIPLIER.powi(3)).abs() < 1e-9);
+    play_special(&mut game, p0, SpecialCard::Appraiser).unwrap();
+    assert_eq!(game.special.appraiser_state(p0).uses, 0);
+    let empty2_desc = describe_card(
+        SpecialCard::Appraiser,
+        DescribeContext::Hand { game: &game, player_idx: p0_idx, slot_idx: 0 },
+    ).unwrap();
+    assert!(
+        empty2_desc.contains(&format!("0/{}", cap2))
+            && empty2_desc.contains(&format!("+{}", APPRAISER_REFILL_PER_COPY * 2)),
+        "unexpected 2-copy recharging hand desc: {}", empty2_desc
+    );
+
+    // 6. Recharge with 2 copies refills +2 per cycle (0/4 -> 2/4 -> 4/4), and clamps partial refills cleanly
+    for _ in 0..APPRAISER_RECHARGE_HANDS {
+        on_event(GameEvent::HandStarted, &mut game, &mut noop_ev);
+    }
+    assert_eq!(game.special.appraiser_state(p0), AppraiserState { uses: APPRAISER_REFILL_PER_COPY * 2, hands_since_recharge: 0 });
+    for _ in 0..APPRAISER_RECHARGE_HANDS {
+        on_event(GameEvent::HandStarted, &mut game, &mut noop_ev);
+    }
+    assert_eq!(game.special.appraiser_state(p0), AppraiserState { uses: cap2, hands_since_recharge: 0 });
+    play_special(&mut game, p0, SpecialCard::Appraiser).unwrap();
+    assert_eq!(game.special.appraiser_state(p0).uses, cap2 - 1);
+    for _ in 0..APPRAISER_RECHARGE_HANDS {
+        on_event(GameEvent::HandStarted, &mut game, &mut noop_ev);
+    }
+    assert_eq!(game.special.appraiser_state(p0), AppraiserState { uses: cap2, hands_since_recharge: 0 });
+
+    // 7. Discarding down clamps uses to new max (4/4 -> 2/2) and clears on 0 copies
+    discard_special(&mut game, p0, 0).unwrap();
+    assert_eq!(game.special.appraiser_state(p0), AppraiserState { uses: cap1, hands_since_recharge: 0 });
+    discard_special(&mut game, p0, 0).unwrap();
+    assert_eq!(game.special.appraiser_state(p0), AppraiserState::default());
+
+    // 8. Unmatched-bet affordability guard mirrors VendingMachine + zero-blind enforces APPRAISER_MIN_COST
+    let mut free = TestGameBuilder::new().humans(2).blind_size(0).special_limit(3).started();
+    let fp0 = free.get_current_turn_player_id();
+    let fp0_idx = free.get_player_index(fp0).unwrap();
+    give_special_card(SpecialCard::Appraiser, 1, true, fp0, &mut free, &mut noop_ev).unwrap();
+    let fp0_before = free.players[fp0_idx].chips;
+    let free_ev = play_special(&mut free, fp0, SpecialCard::Appraiser).unwrap();
+    assert_eq!(free.players[fp0_idx].chips, fp0_before - APPRAISER_MIN_COST);
+    assert!(free_ev.iter().any(|e| matches!(e.action, MoveAction::AddPot { amount } if amount == APPRAISER_MIN_COST)));
+
+    // 9. force_remove_player cleans up incubator_bonus and appraiser_state
+    game.special.add_incubator_bonus(p1, 50, 1);
+    game.special.set_appraiser_state(p1, AppraiserState { uses: 2, hands_since_recharge: 1 });
+    game.force_remove_player(p1).unwrap();
+    assert_eq!(game.special.incubator_bonus(p1), IncubatorBonus::default());
+    assert_eq!(game.special.appraiser_state(p1), AppraiserState::default());
 }

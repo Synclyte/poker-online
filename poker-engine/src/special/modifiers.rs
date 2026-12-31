@@ -28,6 +28,8 @@ pub(crate) enum GameEvent {
     SpecialPlayed { player_id: usize, card: SpecialCard },
     SpecialDiscarded { player_id: usize, card: SpecialCard, card_index: usize, copy_ordinal: usize },
     SpecialReceived { player_id: usize, card: SpecialCard },
+    DraftSkipped { player_id: usize },
+    DraftPicked { player_id: usize },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,6 +196,7 @@ pub(crate) enum ModifierDuration {
     Draws(usize),
     TurnRotations(usize),
     Hands(usize),
+    NextDraft,
 }
 
 impl ModifierDuration {
@@ -223,6 +226,7 @@ impl std::fmt::Display for ModifierDuration {
             ModifierDuration::Hands(count) => {
                 write!(f, "Duration: {} Hand{}", count, plural_word(count, "", "s"))
             }
+            ModifierDuration::NextDraft => f.write_str("Duration: Next Draft"),
         }
     }
 }
@@ -820,6 +824,8 @@ pub(crate) fn on_event(event: GameEvent, game: &mut Game, move_events: &mut Vec<
             game.special.last_played_consumable = None;
             game.special.sapling_multipliers_tenths.clear();
             game.special.vending_stock.clear();
+            game.special.incubator_bonus.clear();
+            game.special.appraiser_state.clear();
             game.special.extra_special_capacity.clear();
             game.special.gamble_success_chance = CHIP_GAMBLE_INITIAL_CHANCE;
         }
@@ -851,6 +857,12 @@ pub(crate) fn on_event(event: GameEvent, game: &mut Game, move_events: &mut Vec<
                 }
             }
         }
+        GameEvent::DraftSkipped { .. } => {
+            dispatch_held_card_events(&event, game, move_events);
+        }
+        GameEvent::DraftPicked { player_id } => {
+            game.special.incubator_bonus.remove(player_id);
+        }
     }
 }
 
@@ -858,6 +870,12 @@ pub(crate) fn clear_modifier_effects(expired: Vec<Modifier>, game: &mut Game) {
     for m in expired {
         m.remove_effect(game);
     }
+}
+
+pub(crate) fn remove_player(player_id: usize, game: &mut Game) {
+    let expired = game.special.modifiers.remove_player_modifiers(player_id);
+    clear_modifier_effects(expired, game);
+    game.special.remove_player(player_id);
 }
 
 /// Draws a single card from the deck to either the community or player hole, applying DrawRule modifiers

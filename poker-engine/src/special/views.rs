@@ -71,6 +71,21 @@ pub(super) fn sapling_advanced_describe_from_tenths(game: &Game, tenths: u32) ->
     }
 }
 
+pub(super) fn appraiser_hand_status(game: &Game, player_idx: usize) -> String {
+    let player = &game.players[player_idx];
+    let copy_count = player.count_special(SpecialCard::Appraiser);
+    let max_uses = appraiser_max_uses(copy_count);
+    let state = game.special.appraiser_state(player.id);
+    let uses = state.uses.min(max_uses);
+    if uses < max_uses {
+        let left = APPRAISER_RECHARGE_HANDS.saturating_sub(state.hands_since_recharge);
+        let refill = copy_count.saturating_mul(APPRAISER_REFILL_PER_COPY);
+        format!("{{val:{}/{}}} uses ({{val:+{}}} in {{val:{}}})", uses, max_uses, refill, format_plural(left, "hand", "hands"))
+    } else {
+        format!("{{val:{}/{}}} uses", uses, max_uses)
+    }
+}
+
 pub(crate) fn describe_card(card: SpecialCard, ctx: DescribeContext<'_>) -> Option<String> {
     card.def().description.live(ctx)
 }
@@ -493,6 +508,27 @@ pub(crate) fn visible_modifier_views(
                     icon: "electromagnet_active".to_string(),
                     is_held: false,
                     clears_on_hand_end: hands <= 1,
+                    is_personal: true,
+                });
+            }
+        }
+
+        if counts[SpecialCard::Incubator as usize] == 0 {
+            let inc = game.special.incubator_bonus(viewer_id);
+            if inc.luck_percent > 0 || inc.extra_options > 0 {
+                views.push(ActiveModifierView {
+                    id: "modifier-incubator_bonus-0".to_string(),
+                    name: format!("Incubator (+{}%, +{})", inc.luck_percent, inc.extra_options),
+                    description: format!(
+                        "Increases your next draft's luck by {}% and adds {} {}",
+                        inc.luck_percent,
+                        inc.extra_options,
+                        plural_word(inc.extra_options, "option", "options")
+                    ),
+                    duration: ModifierDuration::NextDraft,
+                    icon: "incubator".to_string(),
+                    is_held: false,
+                    clears_on_hand_end: false,
                     is_personal: true,
                 });
             }

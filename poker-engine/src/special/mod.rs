@@ -103,6 +103,17 @@ pub(crate) const VENDING_MACHINE_MIN_COST: i32 = 1;
 pub(crate) const VENDING_MACHINE_INITIAL_STOCK: usize = 1;
 pub(crate) const VENDING_MACHINE_RESTOCK_PER_COPY: usize = 1;
 pub(crate) const VENDING_MACHINE_DRAW_COUNT: usize = 1;
+pub(crate) const CARD_DISASSEMBLER_BLIND_MULT: f64 = 0.6;
+pub(crate) const INCUBATOR_LUCK_PERCENT_PER_SKIP: usize = 50;
+pub(crate) const INCUBATOR_OPTIONS_PER_SKIP: usize = 1;
+pub(crate) const APPRAISER_COST_BLIND_MULT: f64 = 2.5;
+pub(crate) const APPRAISER_MIN_COST: i32 = 1;
+pub(crate) const APPRAISER_POT_MULTIPLIER: f64 = 1.25;
+pub(crate) const APPRAISER_POT_MULT_DURATION_HANDS: usize = 1;
+pub(crate) const APPRAISER_RECHARGE_HANDS: usize = 3;
+pub(crate) const APPRAISER_CAPACITY_PER_COPY: usize = 2;
+pub(crate) const APPRAISER_INITIAL_USES: usize = 1;
+pub(crate) const APPRAISER_REFILL_PER_COPY: usize = 1;
 
 pub(crate) fn ante_multiplier_for_uses(uses: usize) -> f64 {
     1.0 + (ANTE_UP_STEP * 0.5) * (uses as f64) * ((uses + 1) as f64)
@@ -134,6 +145,19 @@ pub(crate) fn vending_machine_cost(game: &Game) -> i32 {
         .max(VENDING_MACHINE_MIN_COST)
 }
 
+pub(crate) fn card_disassembler_payout(game: &Game) -> i32 {
+    (game.effective_blind_f64() * CARD_DISASSEMBLER_BLIND_MULT).round() as i32
+}
+
+pub(crate) fn appraiser_cost(game: &Game) -> i32 {
+    ((game.effective_blind_f64() * APPRAISER_COST_BLIND_MULT).round() as i32)
+        .max(APPRAISER_MIN_COST)
+}
+
+pub(crate) fn appraiser_max_uses(copy_count: usize) -> usize {
+    copy_count.saturating_mul(APPRAISER_CAPACITY_PER_COPY)
+}
+
 pub(crate) fn draft_star_pot_bonus(game: &Game) -> i32 {
     (game.effective_blind_f64() * DRAFT_STAR_POT_BLIND_MULT).round() as i32
 }
@@ -154,6 +178,27 @@ pub(crate) fn min_sapling_payout(game: &Game) -> i32 {
     sapling_payout_for_tenths(game, SAPLING_MIN_TENTHS)
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct IncubatorBonus {
+    pub(crate) luck_percent: usize,
+    pub(crate) extra_options: usize,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct AppraiserState {
+    pub(crate) uses: usize,
+    pub(crate) hands_since_recharge: usize,
+}
+
+impl AppraiserState {
+    pub(super) fn clamp_to(&mut self, max_uses: usize) {
+        self.uses = self.uses.min(max_uses);
+        if self.uses >= max_uses {
+            self.hands_since_recharge = 0;
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct SpecialState {
     pub(crate) modifiers: RoundModifiers,
@@ -164,6 +209,8 @@ pub(crate) struct SpecialState {
     pub(crate) last_played_consumable: Option<SpecialCard>,
     pub(crate) sapling_multipliers_tenths: HashMap<usize, Vec<u32>>,
     pub(crate) vending_stock: HashMap<usize, usize>,
+    pub(crate) incubator_bonus: HashMap<usize, IncubatorBonus>,
+    pub(crate) appraiser_state: HashMap<usize, AppraiserState>,
     pub(crate) extra_special_capacity: HashMap<usize, usize>,
     pub(crate) gamble_success_chance: f64,
     #[cfg(test)]
@@ -181,6 +228,8 @@ impl Default for SpecialState {
             last_played_consumable: None,
             sapling_multipliers_tenths: HashMap::new(),
             vending_stock: HashMap::new(),
+            incubator_bonus: HashMap::new(),
+            appraiser_state: HashMap::new(),
             extra_special_capacity: HashMap::new(),
             gamble_success_chance: CHIP_GAMBLE_INITIAL_CHANCE,
             #[cfg(test)]
@@ -204,6 +253,37 @@ impl SpecialState {
         } else {
             self.vending_stock.insert(player_id, stock);
         }
+    }
+
+    pub(crate) fn incubator_bonus(&self, player_id: usize) -> IncubatorBonus {
+        self.incubator_bonus.get(&player_id).copied().unwrap_or_default()
+    }
+
+    pub(crate) fn add_incubator_bonus(&mut self, player_id: usize, luck_percent: usize, extra_options: usize) {
+        if luck_percent == 0 && extra_options == 0 {
+            return;
+        }
+        let entry = self.incubator_bonus.entry(player_id).or_default();
+        entry.luck_percent = entry.luck_percent.saturating_add(luck_percent);
+        entry.extra_options = entry.extra_options.saturating_add(extra_options);
+    }
+
+    pub(crate) fn appraiser_state(&self, player_id: usize) -> AppraiserState {
+        self.appraiser_state.get(&player_id).copied().unwrap_or_default()
+    }
+
+    pub(crate) fn set_appraiser_state(&mut self, player_id: usize, state: AppraiserState) {
+        self.appraiser_state.insert(player_id, state);
+    }
+
+    pub(super) fn remove_player(&mut self, player_id: usize) {
+        self.hand_bets.remove(&player_id);
+        self.recycler_uses_this_hand.remove(&player_id);
+        self.sapling_multipliers_tenths.remove(&player_id);
+        self.vending_stock.remove(&player_id);
+        self.incubator_bonus.remove(&player_id);
+        self.appraiser_state.remove(&player_id);
+        self.extra_special_capacity.remove(&player_id);
     }
 
     pub(crate) fn extra_special_capacity(&self, player_id: usize) -> usize {
@@ -235,7 +315,12 @@ impl SpecialState {
         self.gamble_success_chance
     }
 
+    #[cfg(test)]
     pub(crate) fn draft_luck_multiplier(&self) -> f64 {
+        self.draft_luck_multiplier_for_player(None)
+    }
+
+    pub(crate) fn draft_luck_multiplier_for_player(&self, player_id: Option<usize>) -> f64 {
         let bonus: usize = self
             .modifiers
             .active
@@ -245,7 +330,8 @@ impl SpecialState {
                 _ => None,
             })
             .sum();
-        1.0 + (bonus as f64) / 100.0
+        let incubator_bonus = player_id.map_or(0, |pid| self.incubator_bonus(pid).luck_percent);
+        1.0 + (bonus.saturating_add(incubator_bonus) as f64) / 100.0
     }
 
     pub(crate) fn blackjack_active(&self) -> bool {
@@ -572,14 +658,24 @@ pub(crate) fn sync_player_sapling_payouts(game: &mut Game, player_index: usize) 
     }
 }
 
+pub(crate) fn can_afford_held_cost(game: &Game, player_idx: usize, cost: i32) -> bool {
+    let player = &game.players[player_idx];
+    player.chips >= cost && (cost == 0 || player.round_bet >= game.bet || player.chips > cost)
+}
+
 pub(crate) fn can_use_vending_machine(game: &Game, player_index: usize) -> bool {
     let player = &game.players[player_index];
-    let cost = vending_machine_cost(game);
-    let can_afford = player.chips >= cost && (cost == 0 || player.round_bet >= game.bet || player.chips > cost);
     player.special_cards.contains(&SpecialCard::VendingMachine)
         && game.special.vending_stock(player.id) > 0
-        && can_afford
+        && can_afford_held_cost(game, player_index, vending_machine_cost(game))
         && player.special_cards.len() < game.player_special_card_limit(player_index)
+}
+
+pub(crate) fn can_use_appraiser(game: &Game, player_index: usize) -> bool {
+    let player = &game.players[player_index];
+    player.special_cards.contains(&SpecialCard::Appraiser)
+        && game.special.appraiser_state(player.id).uses > 0
+        && can_afford_held_cost(game, player_index, appraiser_cost(game))
 }
 
 pub(crate) fn apply_chip_gain_multiplier(game: &Game, player_index: usize, base_amount: i32) -> i32 {
@@ -643,7 +739,10 @@ pub(crate) fn player_winner_draft_size(game: &Game, player_id: usize) -> usize {
         .iter()
         .map(|card| card.def().passive.extra_draft_options)
         .sum();
-    BASE_WINNER_DRAFT_SIZE.saturating_add(extra_options)
+    let incubator_options = game.special.incubator_bonus(player_id).extra_options;
+    BASE_WINNER_DRAFT_SIZE
+        .saturating_add(extra_options)
+        .saturating_add(incubator_options)
 }
 
 pub(crate) fn player_recycles_remaining(game: &Game, player_idx: usize) -> usize {
@@ -709,6 +808,7 @@ pub(crate) fn player_loser_draft_config(game: &Game, player_id: usize) -> Option
         .iter()
         .map(|card| card.def().passive.extra_draft_options)
         .sum();
+    let incubator_options = game.special.incubator_bonus(player_id).extra_options;
     let options = config
         .base_options
         .saturating_add(
@@ -716,7 +816,8 @@ pub(crate) fn player_loser_draft_config(game: &Game, player_id: usize) -> Option
                 .saturating_sub(1)
                 .saturating_mul(config.extra_options_per_copy),
         )
-        .saturating_add(extra_draft_options);
+        .saturating_add(extra_draft_options)
+        .saturating_add(incubator_options);
     let luck_mult = config.base_luck_mult + config.luck_step_per_copy * ((bonus_count - 1) as f64);
     Some((options, luck_mult))
 }
@@ -812,6 +913,9 @@ pub(crate) enum SpecialCard {
     OmniscientEye, // reveals all cards to all players
     DraftStar, // adds many chips to the pot and increases draft luck for a hand
     CardMimic, // becomes the last played special card on use
+    CardDisassembler, // held. grants chips when discarding or recycling special cards
+    Incubator, // held. skipping drafts boosts luck and options for the next draft
+    Appraiser, // held. pay chips into the pot for a global pot multiplier on the current pot
 }
 
 impl fmt::Display for SpecialCard {
@@ -820,7 +924,7 @@ impl fmt::Display for SpecialCard {
     }
 }
 
-pub(crate) const ALL_SPECIAL_CARDS: [SpecialCard; 57] = [
+pub(crate) const ALL_SPECIAL_CARDS: [SpecialCard; 60] = [
     SpecialCard::ReplaceCardSelf,
     SpecialCard::DrawCardSelf,
     SpecialCard::ReplaceCardCommunity,
@@ -878,6 +982,9 @@ pub(crate) const ALL_SPECIAL_CARDS: [SpecialCard; 57] = [
     SpecialCard::OmniscientEye,
     SpecialCard::DraftStar,
     SpecialCard::CardMimic,
+    SpecialCard::CardDisassembler,
+    SpecialCard::Incubator,
+    SpecialCard::Appraiser,
 ];
 
 const CARD_DEFS: [CardDef; ALL_SPECIAL_CARDS.len()] = {

@@ -154,7 +154,7 @@ pub(crate) fn draft_draw_params(
     let luck_mult = player_id.map_or(1.0, |pid| player_luck_multiplier(game, pid));
     let held_weight_mult = player_id.map_or(1.0, |pid| player_held_weight_multiplier(game, pid));
     let economy_mult = player_id.map_or(1.0, |pid| game.player_economy_role_multiplier(pid));
-    let draft_luck_boost = game.special.draft_luck_multiplier();
+    let draft_luck_boost = game.special.draft_luck_multiplier_for_player(player_id);
     let draft_luck = progress * pot_mult * comeback * luck_mult * draft_luck_boost * draft_luck_scale;
     let ante_up_weight_mult = if game.endless_mode {
         ENDLESS_ANTE_UP_WEIGHT_MULT

@@ -1844,8 +1844,7 @@ pub(super) const fn build_card_def(card: SpecialCard) -> CardDef {
                     return Err(GameError::VendingOutOfStock);
                 }
                 let cost = vending_machine_cost(ctx.game);
-                let p = &ctx.game.players[ctx.player_idx];
-                if p.chips < cost || (cost > 0 && p.round_bet < ctx.game.bet && p.chips <= cost) {
+                if !can_afford_held_cost(ctx.game, ctx.player_idx, cost) {
                     return Err(GameError::NotEnoughChips);
                 }
                 let limit = ctx.game.player_special_card_limit(ctx.player_idx);
@@ -1887,6 +1886,256 @@ pub(super) const fn build_card_def(card: SpecialCard) -> CardDef {
                 let player_id = game.players[player_idx].id;
                 if !game.players[player_idx].special_cards.contains(&SpecialCard::VendingMachine) {
                     game.special.set_vending_stock(player_id, 0);
+                }
+            }),
+            ..DEFAULT_HELD
+        },
+        SpecialCard::CardDisassembler => CardDef {
+            rarity: SpecialCardRarity::Uncommon,
+            id: "card_disassembler",
+            name: "Card Disassembler",
+            description: CardDescription::Dynamic(|ctx| match ctx.game() {
+                Some(game) => format!("Discarding a special card grants {{val:+{}}} chips", card_disassembler_payout(game)),
+                None => "Discarding a special card grants chips".to_string(),
+            }),
+            advanced_description: Some(CardDescription::Dynamic(|ctx| {
+                let mult = format_multiplier(CARD_DISASSEMBLER_BLIND_MULT);
+                match ctx.game() {
+                    Some(game) => format!(
+                        "Discarding a special card grants {{val:+{}}} chips ({{val:{}x}} {{kw:effective_blind}}) per copy",
+                        card_disassembler_payout(game), mult
+                    ),
+                    None => format!(
+                        "Discarding a special card grants {{val:{}x}} {{kw:effective_blind}} per copy",
+                        mult
+                    ),
+                }
+            })),
+            roles: &[CardRole::Economy],
+            pools: STANDARD_AND_DRAFT,
+            on_event: Some(|event, owner_idx, copy_count, game, move_events| {
+                if let GameEvent::SpecialDiscarded { player_id, .. } = *event {
+                    if game.players[owner_idx].id == player_id && !game.players[owner_idx].folded {
+                        let single = card_disassembler_payout(game);
+                        if single > 0 {
+                            let base_payout = single.saturating_mul(copy_count as i32);
+                            game.grant_chips(owner_idx, base_payout, false, move_events);
+                        }
+                    }
+                }
+            }),
+            held_modifier_view: Some(|game, _player_idx, copy_count| {
+                let chips = card_disassembler_payout(game).saturating_mul(copy_count as i32);
+                held_view(
+                    "card_disassembler", "card_disassembler",
+                    format!("Card Disassembler (+{} chips)", chips),
+                    format!("Grants +{} chips when discarding a special card", chips),
+                )
+            }),
+            ..DEFAULT_HELD
+        },
+        SpecialCard::Incubator => CardDef {
+            rarity: SpecialCardRarity::Rare,
+            id: "incubator",
+            name: "Incubator",
+            description: CardDescription::Dynamic(|ctx| match ctx.hand_slot() {
+                Some((game, player_idx, _)) => {
+                    let inc = game.special.incubator_bonus(game.players[player_idx].id);
+                    if inc.luck_percent > 0 || inc.extra_options > 0 {
+                        format!(
+                            "Skipping a draft boosts luck and draft options for your next draft ({{val:+{}%}}, {{val:+{}}})",
+                            inc.luck_percent, inc.extra_options
+                        )
+                    } else {
+                        "Skipping a draft boosts luck and draft options for your next draft".to_string()
+                    }
+                }
+                None => "Skipping a draft boosts luck and options for your next draft".to_string(),
+            }),
+            advanced_description: Some(CardDescription::Dynamic(|ctx| {
+                let base = format!(
+                    "Skipping a {{kw:draft}} adds {{val:+{}%}} {{kw:luck}} and {{val:+{}}} draft {} per copy until you pick a card",
+                    INCUBATOR_LUCK_PERCENT_PER_SKIP,
+                    INCUBATOR_OPTIONS_PER_SKIP,
+                    plural_word(INCUBATOR_OPTIONS_PER_SKIP, "option", "options")
+                );
+                match ctx.hand_slot() {
+                    Some((game, player_idx, _)) => {
+                        let inc = game.special.incubator_bonus(game.players[player_idx].id);
+                        if inc.luck_percent > 0 || inc.extra_options > 0 {
+                            format!("{} (current: {{val:+{}%}}, {{val:+{}}})", base, inc.luck_percent, inc.extra_options)
+                        } else {
+                            base
+                        }
+                    }
+                    None => base,
+                }
+            })),
+            roles: &[CardRole::Economy, CardRole::Chaos],
+            pools: STANDARD_AND_DRAFT,
+            on_event: Some(|event, owner_idx, copy_count, game, _move_events| {
+                if let GameEvent::DraftSkipped { player_id } = *event {
+                    if game.players[owner_idx].id == player_id {
+                        game.special.add_incubator_bonus(
+                            player_id,
+                            copy_count.saturating_mul(INCUBATOR_LUCK_PERCENT_PER_SKIP),
+                            copy_count.saturating_mul(INCUBATOR_OPTIONS_PER_SKIP),
+                        );
+                    }
+                }
+            }),
+            held_modifier_view: Some(|game, player_idx, copy_count| {
+                let player_id = game.players[player_idx].id;
+                let inc = game.special.incubator_bonus(player_id);
+                let per_luck = copy_count.saturating_mul(INCUBATOR_LUCK_PERCENT_PER_SKIP);
+                let per_opts = copy_count.saturating_mul(INCUBATOR_OPTIONS_PER_SKIP);
+                let title = if inc.luck_percent > 0 || inc.extra_options > 0 {
+                    format!("Incubator (+{}%, +{})", inc.luck_percent, inc.extra_options)
+                } else {
+                    "Incubator".to_string()
+                };
+                let desc = if inc.luck_percent > 0 || inc.extra_options > 0 {
+                    format!(
+                        "Next draft gets +{}% luck and +{} {} (+{}% and +{} per skipped draft)",
+                        inc.luck_percent,
+                        inc.extra_options,
+                        plural_word(inc.extra_options, "option", "options"),
+                        per_luck,
+                        per_opts
+                    )
+                } else {
+                    format!(
+                        "Skipping a draft adds +{}% luck and +{} {} to your next draft",
+                        per_luck,
+                        per_opts,
+                        plural_word(per_opts, "option", "options")
+                    )
+                };
+                held_view("incubator", "incubator", title, desc)
+            }),
+            ..DEFAULT_HELD
+        },
+        SpecialCard::Appraiser => CardDef {
+            rarity: SpecialCardRarity::Rare,
+            id: "appraiser",
+            name: "Appraiser",
+            description: CardDescription::Dynamic(|ctx| {
+                let mult = format_multiplier(APPRAISER_POT_MULTIPLIER);
+                let cost_clause = match ctx.game() {
+                    Some(game) => format!("{{val:{}}} chips", appraiser_cost(game)),
+                    None => "chips".to_string(),
+                };
+                match ctx {
+                    DescribeContext::Hand { game, player_idx, .. } => format!(
+                        "Pay {} into the pot for a {{val:{}x}} pot multiplier ({})",
+                        cost_clause, mult, appraiser_hand_status(game, player_idx)
+                    ),
+                    DescribeContext::Draft { .. } | DescribeContext::Catalogue => format!(
+                        "Pay {} into the pot for a {{val:{}x}} pot multiplier. Recharges every {{val:{}}}",
+                        cost_clause, mult, format_plural(APPRAISER_RECHARGE_HANDS, "hand", "hands")
+                    ),
+                }
+            }),
+            advanced_description: Some(CardDescription::Dynamic(|ctx| {
+                let cost_mult = format_multiplier(APPRAISER_COST_BLIND_MULT);
+                let pot_mult = format_multiplier(APPRAISER_POT_MULTIPLIER);
+                let recharge = format_plural(APPRAISER_RECHARGE_HANDS, "hand", "hands");
+                let cost_clause = match ctx.game() {
+                    Some(game) => format!("{{val:{}}} chips ({{val:{}x}} {{kw:effective_blind}})", appraiser_cost(game), cost_mult),
+                    None => format!("{{val:{}x}} {{kw:effective_blind}}", cost_mult),
+                };
+                let tail = match ctx {
+                    DescribeContext::Hand { game, player_idx, .. } => format!(
+                        " ({}). Gains {{val:+{}}} per copy every {{val:{}}} (max {{val:{}}} per copy)",
+                        appraiser_hand_status(game, player_idx),
+                        APPRAISER_REFILL_PER_COPY,
+                        recharge,
+                        APPRAISER_CAPACITY_PER_COPY
+                    ),
+                    DescribeContext::Draft { .. } | DescribeContext::Catalogue => format!(
+                        ". Starts with {{val:{}}} {}, gains {{val:+{}}} per copy every {{val:{}}} (max {{val:{}}} per copy)",
+                        APPRAISER_INITIAL_USES,
+                        plural_word(APPRAISER_INITIAL_USES, "use", "uses"),
+                        APPRAISER_REFILL_PER_COPY,
+                        recharge,
+                        APPRAISER_CAPACITY_PER_COPY
+                    ),
+                };
+                format!("Pay {} into the pot to multiply pot payouts by {{val:{}x}} this hand{}", cost_clause, pot_mult, tail)
+            })),
+            roles: &[CardRole::Economy],
+            stack_mode: StackMode::Effect,
+            pools: STANDARD_AND_DRAFT,
+            usable_held: true,
+            play_animation: PlayAnimation::Click,
+            can_use: can_use_appraiser,
+            on_use: |mut ctx| {
+                let mut state = ctx.game.special.appraiser_state(ctx.player_id);
+                if state.uses == 0 {
+                    return Err(GameError::AppraiserNoUses);
+                }
+                let cost = appraiser_cost(ctx.game);
+                if !can_afford_held_cost(ctx.game, ctx.player_idx, cost) {
+                    return Err(GameError::NotEnoughChips);
+                }
+                state.uses -= 1;
+                ctx.game.special.set_appraiser_state(ctx.player_id, state);
+                ctx.game.players[ctx.player_idx].chips -= cost;
+                ctx.game.add_pot_bonus(cost);
+                if cost > 0 {
+                    ctx.events.push(MoveEvent {
+                        actor_id: Some(ctx.player_id),
+                        action: MoveAction::LoseChips { amount: cost, target_slot: Some(ctx.self_idx) },
+                        private: false,
+                    });
+                    ctx.events.push(MoveEvent {
+                        actor_id: Some(ctx.player_id),
+                        action: MoveAction::AddPot { amount: cost },
+                        private: false,
+                    });
+                }
+                ctx.add_modifier(
+                    ModifierEffect::PotMultiplier { multiplier: APPRAISER_POT_MULTIPLIER },
+                    ModifierExpiry::OnHandEnd { count: APPRAISER_POT_MULT_DURATION_HANDS },
+                );
+                Ok(())
+            },
+            on_event: Some(|event, owner_idx, copy_count, game, _move_events| {
+                if let GameEvent::HandStarted = event {
+                    if !game.players[owner_idx].folded && game.players[owner_idx].chips > 0 {
+                        let player_id = game.players[owner_idx].id;
+                        let max_uses = appraiser_max_uses(copy_count);
+                        let mut state = game.special.appraiser_state.get(&player_id).copied().unwrap_or(
+                            AppraiserState { uses: copy_count.saturating_mul(APPRAISER_INITIAL_USES).min(max_uses), hands_since_recharge: 0 },
+                        );
+                        state.clamp_to(max_uses);
+                        if state.uses < max_uses {
+                            state.hands_since_recharge = state.hands_since_recharge.saturating_add(1);
+                            if state.hands_since_recharge >= APPRAISER_RECHARGE_HANDS {
+                                state.uses = state.uses.saturating_add(copy_count.saturating_mul(APPRAISER_REFILL_PER_COPY));
+                                state.hands_since_recharge = 0;
+                                state.clamp_to(max_uses);
+                            }
+                        }
+                        game.special.set_appraiser_state(player_id, state);
+                    }
+                }
+            }),
+            on_receive_self: Some(|player_idx, game, _move_events| {
+                let player_id = game.players[player_idx].id;
+                let max_uses = appraiser_max_uses(game.players[player_idx].count_special(SpecialCard::Appraiser));
+                let mut state = game.special.appraiser_state(player_id);
+                state.uses = state.uses.saturating_add(APPRAISER_INITIAL_USES);
+                state.clamp_to(max_uses);
+                game.special.set_appraiser_state(player_id, state);
+            }),
+            on_discard_self: Some(|player_idx, _card_index, _copy_ordinal, game, _move_events| {
+                let player_id = game.players[player_idx].id;
+                let remaining = game.players[player_idx].count_special(SpecialCard::Appraiser);
+                if remaining == 0 {
+                    game.special.appraiser_state.remove(&player_id);
+                } else if let Some(state) = game.special.appraiser_state.get_mut(&player_id) {
+                    state.clamp_to(appraiser_max_uses(remaining));
                 }
             }),
             ..DEFAULT_HELD
